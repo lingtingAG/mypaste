@@ -276,7 +276,6 @@ public enum DebugSnapshots {
     @MainActor
     private static func renderMenuBarIcon(directory: URL, outputs: inout [URL]) throws {
         let canvasSize = CGSize(width: 620, height: 330)
-        let menuImage = MenuBarIcon.image()
         guard let image = OffscreenRenderer.render(size: canvasSize, scale: 2, draw: { context in
             NSColor(calibratedWhite: 0.95, alpha: 1).setFill()
             CGRect(origin: .zero, size: canvasSize).fill()
@@ -288,11 +287,12 @@ public enum DebugSnapshots {
             context.saveGState()
             context.translateBy(x: card.midX - 72, y: card.midY - 74)
             context.scaleBy(x: 8, y: 8)
+            NSColor(calibratedWhite: 0.12, alpha: 1).setFill()
             MenuBarIcon.draw(in: context)
             context.restoreGState()
 
             drawText(
-                "18 × 18 pt template",
+                "18 × 18 pt 单色模板",
                 at: CGPoint(x: card.minX + 17, y: card.maxY - 27),
                 font: NSFont.systemFont(ofSize: 11, weight: .medium),
                 color: NSColor(calibratedWhite: 0.55, alpha: 1)
@@ -314,7 +314,7 @@ public enum DebugSnapshots {
                 (
                     CGRect(x: 318, y: 134, width: 272, height: 30),
                     NSColor(calibratedRed: 0.48, green: 0.67, blue: 0.89, alpha: 1),
-                    NSColor(calibratedWhite: 0.22, alpha: 1),
+                    NSColor.white,
                     "高亮菜单栏"
                 ),
             ]
@@ -329,12 +329,12 @@ public enum DebugSnapshots {
                 border.lineWidth = 1
                 border.stroke()
 
-                menuImage.draw(in: CGRect(
-                    x: rect.minX + 21,
-                    y: rect.minY + 6,
-                    width: MenuBarIcon.size.width,
-                    height: MenuBarIcon.size.height
-                ))
+                // 模板图按菜单栏前景色渲染：高亮菜单栏是浅色，普通栏是深色
+                textColor.setFill()
+                context.saveGState()
+                context.translateBy(x: rect.minX + 21, y: rect.minY + 6)
+                MenuBarIcon.draw(in: context)
+                context.restoreGState()
 
                 drawText(
                     "10:09  Sun Oct 25",
@@ -351,13 +351,13 @@ public enum DebugSnapshots {
             }
 
             drawText(
-                "模板图标会自动适配浅色、深色和高亮菜单栏",
+                "模板图标自动适配浅色、深色和高亮菜单栏",
                 at: CGPoint(x: 318, y: 252),
                 font: NSFont.systemFont(ofSize: 11, weight: .regular),
                 color: NSColor(calibratedWhite: 0.42, alpha: 1)
             )
             drawText(
-                "四角截图框配中心对焦点，圆角线条在菜单栏中保持清晰",
+                "2×2 四色块标记：上排方块、下排斜切三角，尖角做了小圆角",
                 at: CGPoint(x: 318, y: 274),
                 font: NSFont.systemFont(ofSize: 11, weight: .regular),
                 color: NSColor(calibratedWhite: 0.42, alpha: 1)

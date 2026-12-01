@@ -46,6 +46,7 @@ final class CanvasInteractionTests: XCTestCase {
 
     func testMenuBarIconIsTemplateAndCorrectSize() {
         let image = MenuBarIcon.image()
+        // 单色模板图：菜单栏按当前前景色渲染，浅色栏深色、高亮栏浅色
         XCTAssertTrue(image.isTemplate)
         XCTAssertEqual(image.size.width, 18, accuracy: 0.01)
         XCTAssertEqual(image.size.height, 18, accuracy: 0.01)
