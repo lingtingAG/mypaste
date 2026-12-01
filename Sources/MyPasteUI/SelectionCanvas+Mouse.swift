@@ -1,0 +1,344 @@
+import AppKit
+import MyPasteCore
+
+extension SelectionCanvasView {
+    // MARK: - Mouse
+
+    public override func mouseEntered(with event: NSEvent) {
+        session?.activate(canvas: self)
+        cursorPoint = convert(event.locationInWindow, from: nil)
+        updateCursor(at: cursorPoint)
+        needsDisplay = true
+    }
+
+    public override func mouseExited(with event: NSEvent) {
+        cursorPoint = nil
+        hoveredWindow = nil
+        needsDisplay = true
+    }
+
+    public override func mouseMoved(with event: NSEvent) {
+        let previous = cursorPoint
+        let point = convert(event.locationInWindow, from: nil)
+        cursorPoint = point
+        if mode == .colorPicker {
+            invalidateCursor(from: previous, to: point)
+            return
+        }
+        if selection == nil {
+            let previousHighlight = hoveredWindow?.localRect
+            refreshHoveredWindow(at: point)
+            // 窗口高亮整块变化时 refreshHoveredWindow 已请求整屏重绘；
+            // 其余情况只标脏旧/新光标的十字线与放大镜区域
+            if previousHighlight == hoveredWindow?.localRect {
+                invalidateCursor(from: previous, to: point)
+            }
+        } else if case .drawing = dragState {
+            needsDisplay = true
+        }
+        updateCursor(at: point)
+    }
+
+    func invalidateCursor(from old: CGPoint?, to new: CGPoint) {
+        let rects = cursorDirtyRects(old: old, new: new)
+        lastCursorInvalidationRects = rects
+        for rect in rects {
+            setNeedsDisplay(rect)
+        }
+    }
+
+    public override func mouseDown(with event: NSEvent) {
+        guard mode == .edit else {
+            pickColor(at: convert(event.locationInWindow, from: nil))
+            return
+        }
+        if textEditingBox != nil {
+            commitTextEditing()
+            return
+        }
+        window?.makeFirstResponder(self)
+        nudgingSelectedAnnotation = false
+        guard let window else { return }
+        session?.activate(canvas: self)
+        window.acceptsMouseMovedEvents = true
+        let point = clampPoint(convert(event.locationInWindow, from: nil))
+        cursorPoint = point
+
+        if selection == nil {
+            pendingWindowSelection = hoveredWindow
+            dragState = .creating(start: point)
+            selection = CGRect(origin: point, size: .zero)
+            hoveredWindow = nil
+            needsDisplay = true
+            return
+        }
+
+        guard let currentSelection = selection else { return }
+        // 小选区不绘制手柄（见 drawSelectionChrome），也不应响应手柄热区，否则内部点击会变成缩放
+        if currentSelection.width > 18, currentSelection.height > 18,
+           let handle = Geometry.handleHit(at: point, in: currentSelection, tolerance: 8) {
+            dragState = .resizing(handle: handle, initial: currentSelection)
+            updateCursor(at: point)
+            return
+        }
+
+        guard currentSelection.contains(point) else {
+            // 已有标注或撤销/重做记录时，不能靠点选区外静默丢掉工作；换选区请按 Esc 重来
+            if !annotations.isEmpty || !undoStack.isEmpty || !redoStack.isEmpty {
+                showToast(Self.cannotChangeSelectionMessage)
+                return
+            }
+            resetSelection()
+            pendingWindowSelection = nil
+            dragState = .creating(start: point)
+            selection = CGRect(origin: point, size: .zero)
+            hoveredWindow = nil
+            needsDisplay = true
+            return
+        }
+
+        if tool == .move {
+            handleMoveToolMouseDown(at: point, event: event)
+            return
+        }
+
+        let local = localPoint(point)
+        switch tool {
+        case .move:
+            break
+        case .text:
+            beginTextEditing(at: local)
+        case .number:
+            addNumber(at: local)
+        case .eraser:
+            erase(at: local)
+        case .pen, .marker:
+            dragState = .drawing(start: local)
+            strokePoints = [local]
+            strokeTool = tool
+            currentAnnotation = nil
+            needsDisplay = true
+        case .rectangle, .ellipse, .arrow, .mosaic, .blur:
+            dragState = .drawing(start: local)
+            currentAnnotation = makeAnnotation(tool: tool, localStart: local, localEnd: local)
+            needsDisplay = true
+        }
+    }
+
+    public override func mouseDragged(with event: NSEvent) {
+        guard mode == .edit else {
+            let previous = cursorPoint
+            let point = convert(event.locationInWindow, from: nil)
+            cursorPoint = point
+            invalidateCursor(from: previous, to: point)
+            return
+        }
+        let point = clampPoint(convert(event.locationInWindow, from: nil))
+        cursorPoint = point
+        let shift = event.modifierFlags.contains(.shift)
+
+        switch dragState {
+        case let .creating(start):
+            var end = point
+            if shift {
+                end = Geometry.constrainedEnd(from: start, to: end, square: true, angleSnap: false)
+            }
+            selection = Geometry.selectionRect(from: start, to: end, in: bounds)
+            hoveredWindow = nil
+            needsDisplay = true
+
+        case let .moving(start, initial):
+            let delta = CGPoint(x: point.x - start.x, y: point.y - start.y)
+            selection = Geometry.movedRect(initial, by: delta, in: bounds)
+            layoutToolbar()
+            needsDisplay = true
+
+        case let .resizing(handle, initial):
+            selection = Geometry.resizedRect(initial, handle: handle, to: point, in: bounds)
+            layoutToolbar()
+            needsDisplay = true
+
+        case let .movingAnnotation(_, start, initial):
+            let delta = CGPoint(x: point.x - start.x, y: point.y - start.y)
+            var overlay = initial.translated(by: delta)
+            if let selection {
+                overlay = overlay.clamped(to: selection.size)
+            }
+            movingAnnotationOverlay = overlay
+            if hypot(delta.x, delta.y) > 0.5 {
+                movingAnnotationDidChange = true
+            }
+            needsDisplay = true
+
+        case let .resizingAnnotation(_, handle, initial, initialBounds):
+            guard let selection else { break }
+            let local = localPoint(point)
+            let resized = Geometry.resizedRect(initialBounds, handle: handle, to: local, in: CGRect(origin: .zero, size: selection.size))
+            let mapped = initial.mapped(from: initialBounds, to: resized).clamped(to: selection.size)
+            movingAnnotationOverlay = mapped
+            if mapped != initial {
+                movingAnnotationDidChange = true
+            }
+            needsDisplay = true
+
+        case .drawing:
+            updateCurrentAnnotation(to: point, shift: shift)
+
+        case .none:
+            break
+        }
+        updateCursor(at: point)
+    }
+
+    public override func mouseUp(with event: NSEvent) {
+        guard mode == .edit else { return }
+        let point = clampPoint(convert(event.locationInWindow, from: nil))
+        cursorPoint = point
+
+        switch dragState {
+        case let .creating(start):
+            var finalRect = selection ?? .zero
+            let traveled = hypot(point.x - start.x, point.y - start.y)
+            if traveled < 3 {
+                if let pendingWindowSelection {
+                    finalRect = pendingWindowSelection.localRect
+                } else {
+                    finalRect = bounds
+                }
+                finalRect = Geometry.clampedRect(finalRect, to: bounds)
+                if finalRect.width < 8 || finalRect.height < 8 {
+                    finalRect = bounds
+                }
+            } else {
+                // 有意的细长拖选尊重用户尺寸，只钳位到最小可编辑尺寸，不替换为全屏
+                finalRect = Geometry.clampedRect(finalRect, to: bounds)
+                finalRect.size.width = max(finalRect.width, min(8, bounds.width))
+                finalRect.size.height = max(finalRect.height, min(8, bounds.height))
+                finalRect = Geometry.clampedRect(finalRect, to: bounds)
+            }
+            selection = finalRect
+            annotations.removeAll()
+            undoStack.removeAll()
+            redoStack.removeAll()
+            selectedAnnotationID = nil
+            tool = initialTool
+            pendingWindowSelection = nil
+            hoveredWindow = nil
+            showToolbar()
+            window?.makeFirstResponder(self)
+
+        case .moving, .resizing:
+            if let currentSelection = selection {
+                selection = Geometry.clampedRect(currentSelection, to: bounds)
+            }
+            layoutToolbar()
+            updateToolbarState()
+
+        case .movingAnnotation, .resizingAnnotation:
+            if movingAnnotationDidChange, let snapshot = movingAnnotationSnapshot {
+                pushUndoSnapshot(snapshot)
+                // 拖动结束才落到已提交集合：整场拖动只重建一次标注位图
+                if let overlay = movingAnnotationOverlay,
+                   let index = annotations.firstIndex(where: { $0.id == overlay.id }) {
+                    annotations[index] = overlay
+                }
+            }
+            movingAnnotationSnapshot = nil
+            movingAnnotationOverlay = nil
+            movingAnnotationDidChange = false
+            updateToolbarState()
+
+        case .drawing:
+            finishCurrentAnnotation()
+
+        case .none:
+            break
+        }
+
+        dragState = .none
+        updateCursor(at: point)
+        needsDisplay = true
+    }
+
+    public override func rightMouseDown(with event: NSEvent) {
+        if textEditingBox != nil {
+            cancelTextEditing()
+            return
+        }
+        // 绘制中右键只取消当前笔画，不退出整个截图会话
+        if case .drawing = dragState {
+            dragState = .none
+            currentAnnotation = nil
+            strokePoints = nil
+            strokeTool = nil
+            needsDisplay = true
+            return
+        }
+        session?.cancel()
+    }
+
+
+    func handleMoveToolMouseDown(at point: CGPoint, event: NSEvent) {
+        let local = localPoint(point)
+        if let selected = selectedAnnotation, selected.supportsResize,
+           let handle = Geometry.handleHit(at: local, in: selected.contentBounds, tolerance: 8) {
+            dragState = .resizingAnnotation(
+                id: selected.id,
+                handle: handle,
+                initial: selected,
+                initialBounds: selected.contentBounds
+            )
+            movingAnnotationSnapshot = annotations
+            movingAnnotationOverlay = selected
+            movingAnnotationDidChange = false
+            updateCursor(at: point)
+            return
+        }
+        if let hit = annotation(at: point) {
+            selectAnnotation(hit)
+            if event.clickCount >= 2, hit.isText {
+                beginTextEditing(at: local, existing: hit)
+            } else {
+                dragState = .movingAnnotation(id: hit.id, start: point, initial: hit)
+                movingAnnotationSnapshot = annotations
+                movingAnnotationOverlay = hit
+                movingAnnotationDidChange = false
+                updateCursor(at: point)
+            }
+            needsDisplay = true
+            return
+        }
+        if selectedAnnotationID != nil {
+            selectedAnnotationID = nil
+            updateToolbarState()
+            needsDisplay = true
+        }
+        if event.clickCount >= 2 {
+            session?.canvasRequestCopy(self)
+            return
+        }
+        guard let currentSelection = selection else { return }
+        dragState = .moving(start: point, initial: currentSelection)
+        updateCursor(at: point)
+    }
+
+    func annotation(at point: CGPoint) -> Annotation? {
+        let local = localPoint(point)
+        if let overlay = movingAnnotationOverlay, overlay.hitTest(local) {
+            return overlay
+        }
+        return annotations.last { $0.hitTest(local) }
+    }
+
+    func selectAnnotation(_ annotation: Annotation) {
+        currentColor = annotation.color
+        currentLineWidth = annotation.lineWidth
+        currentlyFilled = annotation.filled
+        if case let .text(_, _, fontSize, _) = annotation.kind {
+            currentFontSize = fontSize
+        }
+        selectedAnnotationID = annotation.id
+        updateToolbarState()
+    }
+
+}

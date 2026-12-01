@@ -13,6 +13,7 @@ public final class CaptureController {
     public var pinBoard: PinBoard?
 
     private let environment: CaptureEnvironment
+    private let exportGeneration = ExportGeneration.shared
     private var session: CaptureSession?
     private var state: CaptureState = .idle
     private var captureTask: Task<Void, Never>?
@@ -55,6 +56,7 @@ public final class CaptureController {
             guard let self else { return }
             let captured = try await self.environment.service.captureScreen(under: NSEvent.mouseLocation)
             guard self.isCurrentCapture(generation) else { return }
+            self.exportGeneration.claim()
             PasteboardWriter.writeImage(captured.image, to: self.environment.pasteboard)
             let result = CaptureResult(
                 image: captured.image,
@@ -89,6 +91,14 @@ public final class CaptureController {
                 }
             }
             do {
+                let delay = self.environment.settings.captureDelaySeconds
+                if delay > 0 {
+                    let shouldContinue = await CountdownOverlay.run(
+                        seconds: delay,
+                        screen: CountdownOverlay.preferredScreen()
+                    )
+                    guard shouldContinue, self.isCurrentCapture(generation) else { return }
+                }
                 try await work(generation)
             } catch is CancellationError {
                 return
@@ -101,8 +111,9 @@ public final class CaptureController {
         // SCScreenshotManager 不响应 Task 取消，卡住时靠状态复位让后续截图仍可用；
         // 旧 Task 若最终返回，由 isCurrentCapture 截断全部副作用，defer 也不会清掉新任务状态
         let timeout = environment.timeoutNanoseconds
+        let delay = UInt64(max(0, environment.settings.captureDelaySeconds)) * 1_000_000_000
         Task { [weak self] in
-            try? await Task.sleep(nanoseconds: timeout)
+            try? await Task.sleep(nanoseconds: timeout + delay)
             guard let self, self.state == .capturing, self.captureGeneration == generation else { return }
             task.cancel()
             self.captureGeneration &+= 1
@@ -154,16 +165,13 @@ public final class CaptureController {
                 },
                 onPin: { [weak self] result in
                     guard let self else { return }
-                    let pin = self.pinBoard?.present(
+                    self.pinBoard?.present(
                         image: result.image,
                         at: result.screenRect,
                         screen: result.screen,
                         scale: result.scale
                     )
-                    self.archive(result, autoSave: true) { [weak pin] entry in
-                        guard let url = entry?.url else { return }
-                        pin?.attachOriginalFile(url)
-                    }
+                    self.archive(result, autoSave: true)
                     self.playSound()
                     AppNotice.show(title: "已贴图", duration: 1.8, dedupe: false)
                 },
@@ -191,7 +199,8 @@ public final class CaptureController {
                     // 会话一结束就释放引用：写盘等异步收尾期间不能挡住新的截图
                     self?.session = nil
                 }
-            )
+            ),
+            exportGeneration: exportGeneration
         )
         session = newSession
         newSession.start()
@@ -241,8 +250,7 @@ public final class CaptureController {
 
     private func archive(
         _ result: CaptureResult,
-        autoSave: Bool,
-        onRecorded: ((HistoryEntry?) -> Void)? = nil
+        autoSave: Bool
     ) {
         // @MainActor 属性不能从后台队列读取，先取成局部引用再传入闭包
         let settings = environment.settings
@@ -278,7 +286,6 @@ public final class CaptureController {
                 image,
                 pngData: png,
                 completion: { entry in
-                    onRecorded?(entry)
                     guard reuseHistoryFile else { return }
                     // completion 在主线程，文件操作必须再派回后台；
                     // 历史写入失败时 entry == nil，copy 会退回普通写，自动保存不受牵连

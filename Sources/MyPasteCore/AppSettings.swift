@@ -21,6 +21,7 @@ public final class AppSettings {
             prefix + "saveFormat": SaveFormat.png.rawValue,
             prefix + "jpegQuality": 0.92,
             prefix + "pinLimit": 20,
+            prefix + "captureDelaySeconds": 0,
         ])
     }
 
@@ -129,7 +130,18 @@ public final class AppSettings {
         .rectangle, .ellipse, .arrow, .pen, .marker, .mosaic, .blur, .number, .eraser
     ]
 
-    /// 同时常驻的贴图数量上限，超过时自动关闭最早的一张（每张持有全分辨率 CGImage）
+    /// 截图前倒计时：仅允许 0 / 3 / 5 秒。
+    public var captureDelaySeconds: Int {
+        get {
+            let value = defaults.integer(forKey: prefix + "captureDelaySeconds")
+            return [0, 3, 5].contains(value) ? value : 0
+        }
+        set {
+            set([0, 3, 5].contains(newValue) ? newValue : 0, key: "captureDelaySeconds")
+        }
+    }
+
+    /// 同时常驻的贴图数量上限，超过时自动关闭最早的一张
     public var pinLimit: Int {
         get { max(5, min(100, defaults.integer(forKey: prefix + "pinLimit"))) }
         set { set(max(5, min(100, newValue)), key: "pinLimit") }

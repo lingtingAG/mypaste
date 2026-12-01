@@ -548,8 +548,10 @@ public final class HistoryWindowController: NSObject, NSWindowDelegate {
 
     @objc private func copySelected() {
         guard let entry = selectedEntry else { return }
+        let token = ExportGeneration.shared.claim()
         loadImage(entry) { image in
             guard let image else { return }
+            guard ExportGeneration.shared.isCurrent(token) else { return }
             PasteboardWriter.writeImage(image)
             if AppSettings.shared.playSound {
                 NSSound(named: "Tink")?.play()

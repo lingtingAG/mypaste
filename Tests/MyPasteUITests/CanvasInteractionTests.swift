@@ -11,12 +11,18 @@ final class CanvasInteractionTests: XCTestCase {
     // 工具栏动作会写 AppSettings.shared（UserDefaults.standard 的测试域），结束时还原避免污染后续运行
     private var originalFontSize: CGFloat = 20
     private var originalLastTool: Tool = .move
+    private var originalToolColor = RGBAColor.red
+    private var originalToolLineWidth: CGFloat = 4
+    private var originalToolFilled = false
 
     override func setUp() {
         super.setUp()
         _ = NSApplication.shared
         originalFontSize = AppSettings.shared.toolFontSize
         originalLastTool = AppSettings.shared.lastTool
+        originalToolColor = AppSettings.shared.toolColor
+        originalToolLineWidth = AppSettings.shared.toolLineWidth
+        originalToolFilled = AppSettings.shared.toolFilled
         // 画布初始工具现在读共享设置，每个测试都从默认的移动工具开始
         AppSettings.shared.lastTool = .move
         let screen = NSScreen.main ?? NSScreen.screens[0]
@@ -37,6 +43,9 @@ final class CanvasInteractionTests: XCTestCase {
     override func tearDown() {
         AppSettings.shared.toolFontSize = originalFontSize
         AppSettings.shared.lastTool = originalLastTool
+        AppSettings.shared.toolColor = originalToolColor
+        AppSettings.shared.toolLineWidth = originalToolLineWidth
+        AppSettings.shared.toolFilled = originalToolFilled
         window?.close()
         canvas = nil
         window = nil
@@ -79,6 +88,46 @@ final class CanvasInteractionTests: XCTestCase {
         XCTAssertEqual(rect.height, 100, accuracy: 0.5)
     }
 
+    func testCommittedShapeCanBeSelectedMovedRestyledAndResized() throws {
+        drag(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 500, y: 400))
+        press("r", keyCode: 15, modifiers: .command)
+        drag(from: CGPoint(x: 150, y: 150), to: CGPoint(x: 300, y: 250))
+        XCTAssertEqual(canvas.selectedAnnotationID, canvas.annotations[0].id)
+
+        press("g", keyCode: 5, modifiers: .command)
+        canvas.toolbar(EditorToolbarView(), perform: .selectColor(.blue))
+        XCTAssertEqual(canvas.annotations[0].color, .blue)
+
+        canvas.toolbar(EditorToolbarView(), perform: .selectLineWidth(8))
+        XCTAssertEqual(canvas.annotations[0].lineWidth, 8, accuracy: 0.01)
+
+        let wasFilled = canvas.annotations[0].filled
+        canvas.toolbar(EditorToolbarView(), perform: .toggleFill)
+        XCTAssertEqual(canvas.annotations[0].filled, !wasFilled)
+
+        guard case let .rectangle(rect) = canvas.annotations[0].kind else {
+            return XCTFail("Expected rectangle")
+        }
+        let center = CGPoint(x: 100 + rect.midX, y: 100 + rect.midY)
+        drag(from: center, to: CGPoint(x: center.x + 40, y: center.y + 20))
+        guard case let .rectangle(moved) = canvas.annotations[0].kind else {
+            return XCTFail("Expected rectangle")
+        }
+        XCTAssertEqual(moved.minX, rect.minX + 40, accuracy: 0.5)
+        XCTAssertEqual(moved.minY, rect.minY + 20, accuracy: 0.5)
+
+        let handle = CGPoint(x: 100 + moved.maxX, y: 100 + moved.midY)
+        drag(from: handle, to: CGPoint(x: handle.x + 30, y: handle.y))
+        guard case let .rectangle(resized) = canvas.annotations[0].kind else {
+            return XCTFail("Expected rectangle")
+        }
+        XCTAssertEqual(resized.width, moved.width + 30, accuracy: 1.5)
+
+        sendKey(keyCode: 51)
+        XCTAssertTrue(canvas.annotations.isEmpty)
+        XCTAssertNil(canvas.selectedAnnotationID)
+    }
+
     func testUndoAndRedo() {
         drag(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 500, y: 400))
         press("r", keyCode: 15, modifiers: .command)
@@ -87,6 +136,28 @@ final class CanvasInteractionTests: XCTestCase {
         XCTAssertTrue(canvas.annotations.isEmpty)
         canvas.redo(nil)
         XCTAssertEqual(canvas.annotations.count, 1)
+    }
+
+    func testUndoRestoresToolbarStyleFromSelectedAnnotation() throws {
+        let previousColor = AppSettings.shared.toolColor
+        defer { AppSettings.shared.toolColor = previousColor }
+        drag(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 500, y: 400))
+        press("r", keyCode: 15, modifiers: .command)
+        drag(from: CGPoint(x: 150, y: 150), to: CGPoint(x: 300, y: 250))
+        XCTAssertEqual(canvas.annotations.count, 1)
+        canvas.selectedAnnotationID = canvas.annotations[0].id
+        let original = canvas.annotations[0].color
+        let changed = original == RGBAColor.blue ? RGBAColor.red : RGBAColor.blue
+        canvas.applyColor(changed)
+        XCTAssertEqual(canvas.annotations[0].color, changed)
+        XCTAssertEqual(canvas.currentColor, changed)
+        canvas.undo(nil)
+        XCTAssertEqual(canvas.annotations.count, 1)
+        XCTAssertEqual(canvas.annotations[0].color, original)
+        XCTAssertEqual(canvas.currentColor, original, "撤销后工具栏颜色应与选中标注一致")
+        let undoCount = canvas.undoStackCount
+        canvas.applyColor(original)
+        XCTAssertEqual(canvas.undoStackCount, undoCount, "颜色已同步时再点相同色不应新增撤销记录")
     }
 
     func testNumberAndEraser() {
@@ -113,13 +184,295 @@ final class CanvasInteractionTests: XCTestCase {
         canvas.commitTextEditing()
 
         XCTAssertEqual(canvas.annotations.count, 1)
-        guard case let .text(_, string, _) = canvas.annotations[0].kind else {
+        guard case let .text(_, string, _, _) = canvas.annotations[0].kind else {
             return XCTFail("Expected text annotation")
         }
         XCTAssertEqual(string, "Hello MyPaste")
         XCTAssertEqual(canvas.tool, .move)
         XCTAssertEqual(canvas.selectedTextID, canvas.annotations[0].id)
     }
+
+    func testMultilineTextCommitsAndMatchesExportPreview() throws {
+        drag(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 500, y: 400))
+        press("t", keyCode: 17, modifiers: .command)
+        click(at: CGPoint(x: 200, y: 200))
+        let box = try XCTUnwrap(canvas.textEditingBox)
+        box.setText("Hello\nMyPaste")
+        canvas.commitTextEditing()
+        guard case let .text(_, string, fontSize, _) = canvas.annotations[0].kind else {
+            return XCTFail("Expected text annotation")
+        }
+        XCTAssertEqual(string, "Hello\nMyPaste")
+        let single = TextMetrics.textSize("Hello", fontSize: fontSize)
+        let multi = TextMetrics.textSize(string, fontSize: fontSize)
+        XCTAssertGreaterThan(multi.height, single.height + 8)
+
+        let prepared = try XCTUnwrap(canvas.prepareForExport())
+        let composed = try XCTUnwrap(ImageComposer.compose(
+            baseImage: captured.image,
+            selectionRect: prepared.selection,
+            screenScale: captured.scale,
+            annotations: prepared.annotations
+        ))
+        let layer = try XCTUnwrap(canvas.committedAnnotationLayer(
+            for: prepared.selection,
+            visibleAnnotations: prepared.annotations
+        ))
+        XCTAssertEqual(composed.height, layer.height)
+        XCTAssertEqual(composed.width, layer.width)
+    }
+
+    func testLongWrappedLineCommitsLayoutMatchingExport() throws {
+        drag(from: CGPoint(x: 40, y: 40), to: CGPoint(x: 280, y: 360))
+        press("t", keyCode: 17, modifiers: .command)
+        click(at: CGPoint(x: 60, y: 80))
+        let box = try XCTUnwrap(canvas.textEditingBox)
+        let long = String(repeating: "WrappingText ", count: 12)
+        box.setText(long)
+        let layoutWidth = box.layoutWidth
+        XCTAssertGreaterThan(layoutWidth, 40)
+        let editorHeight = box.frame.height
+        canvas.commitTextEditing()
+        guard case let .text(_, string, fontSize, wrapWidth) = canvas.annotations[0].kind else {
+            return XCTFail("Expected wrapped text annotation")
+        }
+        XCTAssertEqual(string, long.trimmingCharacters(in: .whitespacesAndNewlines))
+        let committedWrap = try XCTUnwrap(wrapWidth)
+        XCTAssertEqual(committedWrap, layoutWidth, accuracy: 1)
+        let metrics = TextMetrics.textSize(string, fontSize: fontSize, wrapWidth: committedWrap)
+        XCTAssertGreaterThan(metrics.height, TextMetrics.textSize(string, fontSize: fontSize).height)
+        XCTAssertLessThanOrEqual(metrics.width, ceil(committedWrap) + 0.5)
+        XCTAssertGreaterThan(metrics.width, committedWrap * 0.4)
+
+        let prepared = try XCTUnwrap(canvas.prepareForExport())
+        let composed = try XCTUnwrap(ImageComposer.compose(
+            baseImage: captured.image,
+            selectionRect: prepared.selection,
+            screenScale: captured.scale,
+            annotations: prepared.annotations
+        ))
+        let layer = try XCTUnwrap(canvas.committedAnnotationLayer(
+            for: prepared.selection,
+            visibleAnnotations: prepared.annotations
+        ))
+        XCTAssertEqual(composed.height, layer.height)
+        XCTAssertEqual(composed.width, layer.width)
+        let exportRect = TextMetrics.textRect(origin: .zero, string: string, fontSize: fontSize, wrapWidth: committedWrap)
+        XCTAssertGreaterThan(exportRect.height, editorHeight * 0.3)
+    }
+
+    func testMultilineEditorTextFieldGrowsWithLineCount() {
+        let box = TextEditingBox(
+            origin: .zero,
+            width: 300,
+            maxWidth: 300,
+            fontSize: 20,
+            color: .red,
+            text: "Line1"
+        )
+        box.setText("Line1")
+        let singleField = box.textField.frame.height
+        let singleBox = box.frame.height
+        XCTAssertGreaterThan(singleField, 10)
+        box.setText("Line1\nLine2\nLine3")
+        XCTAssertGreaterThan(box.frame.height, singleBox + 8)
+        XCTAssertGreaterThan(
+            box.textField.frame.height,
+            singleField + 8,
+            "编辑时文本域高度应随行数增长，不能只增高外框"
+        )
+        XCTAssertGreaterThan(box.textField.frame.height, box.frame.height * 0.4)
+    }
+
+    func testShortTextCommitsWithoutWrapWidthAndCanMoveToRightEdge() throws {
+        drag(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 500, y: 400))
+        press("t", keyCode: 17, modifiers: .command)
+        click(at: CGPoint(x: 200, y: 200))
+        let box = try XCTUnwrap(canvas.textEditingBox)
+        box.setText("Hi")
+        canvas.commitTextEditing()
+        guard case let .text(origin, string, fontSize, wrapWidth) = canvas.annotations[0].kind else {
+            return XCTFail("Expected text annotation")
+        }
+        XCTAssertEqual(string, "Hi")
+        XCTAssertNil(wrapWidth, "短文本不应保存 wrapWidth")
+        let rect = TextMetrics.textRect(origin: origin, string: string, fontSize: fontSize, wrapWidth: wrapWidth)
+        XCTAssertLessThan(rect.width, 80)
+
+        let center = CGPoint(x: 100 + rect.midX, y: 100 + rect.midY)
+        drag(from: center, to: CGPoint(x: 490, y: center.y))
+        guard case let .text(movedOrigin, _, _, movedWrap) = canvas.annotations[0].kind else {
+            return XCTFail("Expected text annotation")
+        }
+        XCTAssertNil(movedWrap)
+        let moved = TextMetrics.textRect(origin: movedOrigin, string: string, fontSize: fontSize, wrapWidth: nil)
+        XCTAssertEqual(moved.maxX, 400, accuracy: 2, "短文本应能拖到选区右缘")
+    }
+
+    func testExplicitNewlineKeepsWrapWidthAndReeditDoesNotWiden() throws {
+        drag(from: CGPoint(x: 40, y: 40), to: CGPoint(x: 280, y: 360))
+        press("t", keyCode: 17, modifiers: .command)
+        click(at: CGPoint(x: 60, y: 80))
+        let box = try XCTUnwrap(canvas.textEditingBox)
+        let long = String(repeating: "WrappingText ", count: 12)
+        box.setText(long)
+        let originalLayout = box.layoutWidth
+        canvas.commitTextEditing()
+        guard case let .text(_, _, _, wrapWidth) = canvas.annotations[0].kind else {
+            return XCTFail("Expected wrapped text")
+        }
+        let committedWrap = try XCTUnwrap(wrapWidth)
+        XCTAssertEqual(committedWrap, originalLayout, accuracy: 1)
+
+        let annotation = canvas.annotations[0]
+        canvas.beginTextEditing(at: .zero, existing: annotation)
+        let editor = try XCTUnwrap(canvas.textEditingBox)
+        XCTAssertLessThanOrEqual(editor.layoutWidth, committedWrap + 1)
+        XCTAssertLessThanOrEqual(
+            editor.frame.width,
+            committedWrap + TextMetrics.padding.width * 2 + 2,
+            "再编辑已折行文字时不应把输入框扩到选区宽度"
+        )
+        canvas.commitTextEditing()
+        guard case let .text(_, _, _, wrapAfter) = canvas.annotations[0].kind else {
+            return XCTFail("Expected wrapped text")
+        }
+        XCTAssertEqual(try XCTUnwrap(wrapAfter), committedWrap, accuracy: 1)
+
+        // 显式换行同样保留 wrapWidth
+        canvas.annotations = []
+        press("t", keyCode: 17, modifiers: .command)
+        click(at: CGPoint(x: 60, y: 80))
+        let multi = try XCTUnwrap(canvas.textEditingBox)
+        multi.setText("Hello\nMyPaste")
+        let newlineLayout = multi.layoutWidth
+        canvas.commitTextEditing()
+        guard case let .text(_, newlineString, _, newlineWrap) = canvas.annotations[0].kind else {
+            return XCTFail("Expected multiline text")
+        }
+        XCTAssertEqual(newlineString, "Hello\nMyPaste")
+        XCTAssertEqual(try XCTUnwrap(newlineWrap), newlineLayout, accuracy: 1)
+    }
+
+    func testUnwrappedTextHorizontalHandleSetsWrapWidth() throws {
+        drag(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 500, y: 400))
+        press("t", keyCode: 17, modifiers: .command)
+        click(at: CGPoint(x: 160, y: 200))
+        let box = try XCTUnwrap(canvas.textEditingBox)
+        box.setText("Hello World Hello World")
+        canvas.commitTextEditing()
+        guard case let .text(_, string, fontSize, wrapBefore) = canvas.annotations[0].kind else {
+            return XCTFail("Expected text annotation")
+        }
+        XCTAssertNil(wrapBefore)
+        press("g", keyCode: 5, modifiers: .command)
+        canvas.selectedAnnotationID = canvas.annotations[0].id
+        let bounds = canvas.annotations[0].contentBounds
+        let undoBefore = canvas.undoStackCount
+        let right = CGPoint(x: 100 + bounds.maxX, y: 100 + bounds.midY)
+        drag(from: right, to: CGPoint(x: right.x + 40, y: right.y))
+        guard case let .text(_, _, _, wrapAfterWiden) = canvas.annotations[0].kind else {
+            return XCTFail("Expected text annotation")
+        }
+        XCTAssertNil(wrapAfterWiden, "向右拉宽未折行文本不应改布局")
+        XCTAssertEqual(canvas.undoStackCount, undoBefore, "无操作的横向缩放不应写入撤销")
+
+        drag(from: right, to: CGPoint(x: right.x - (bounds.width * 0.55), y: right.y))
+        guard case let .text(_, narrowedString, narrowedSize, wrapAfterNarrow) = canvas.annotations[0].kind else {
+            return XCTFail("Expected text annotation")
+        }
+        XCTAssertEqual(narrowedString, string)
+        let wrap = try XCTUnwrap(wrapAfterNarrow, "向内拖动手柄应为未折行文本建立 wrapWidth")
+        XCTAssertLessThan(wrap, bounds.width - TextMetrics.padding.width * 2)
+        XCTAssertGreaterThan(
+            TextMetrics.textSize(narrowedString, fontSize: narrowedSize, wrapWidth: wrap).height,
+            TextMetrics.textSize(string, fontSize: fontSize).height
+        )
+        XCTAssertEqual(canvas.undoStackCount, undoBefore + 1)
+        canvas.undo(nil)
+        guard case let .text(_, _, _, wrapRestored) = canvas.annotations[0].kind else {
+            return XCTFail("Expected text annotation")
+        }
+        XCTAssertNil(wrapRestored)
+    }
+
+    func testShrinkingTextBoxRecomputesWrappedHeight() {
+        let long = String(repeating: "ShrinkWrap ", count: 16)
+        let box = TextEditingBox(
+            origin: .zero,
+            width: 600,
+            maxWidth: 600,
+            fontSize: 20,
+            color: .red,
+            text: long
+        )
+        box.setText(long)
+        let widthBefore = box.frame.width
+        let heightBefore = box.frame.height
+        XCTAssertGreaterThan(widthBefore, 200)
+        box.setAvailableWidth(140)
+        XCTAssertLessThan(box.frame.width, widthBefore)
+        XCTAssertLessThanOrEqual(box.frame.width, 140)
+        XCTAssertGreaterThan(box.frame.height, heightBefore, "变窄后应按折行重算高度，避免文字被裁切")
+    }
+
+    func testSwitchingDrawingToolClearsSelectionSoStyleAppliesToDefaults() throws {
+        drag(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 500, y: 400))
+        press("r", keyCode: 15, modifiers: .command)
+        drag(from: CGPoint(x: 150, y: 150), to: CGPoint(x: 300, y: 250))
+        XCTAssertEqual(canvas.annotations.count, 1)
+        XCTAssertNotNil(canvas.selectedAnnotationID)
+        let original = canvas.annotations[0].color
+        press("e", keyCode: 14, modifiers: .command)
+        XCTAssertEqual(canvas.tool, Tool.ellipse)
+        XCTAssertNil(canvas.selectedAnnotationID, "切换到绘制工具应取消上一笔的选中")
+        let changed = original == RGBAColor.blue ? RGBAColor.red : RGBAColor.blue
+        canvas.applyColor(changed)
+        XCTAssertEqual(canvas.annotations[0].color, original, "新工具上的颜色应变默认值，不应改已有标注")
+        XCTAssertEqual(canvas.currentColor, changed)
+    }
+
+    func testCancelTextEditingRestoresToolbarStyle() throws {
+        let previousSize = AppSettings.shared.toolFontSize
+        defer { AppSettings.shared.toolFontSize = previousSize }
+        canvas.currentFontSize = 20
+        AppSettings.shared.toolFontSize = 20
+        drag(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 500, y: 400))
+        press("t", keyCode: 17, modifiers: .command)
+        click(at: CGPoint(x: 200, y: 200))
+        let box = try XCTUnwrap(canvas.textEditingBox)
+        box.setText("Hello")
+        canvas.commitTextEditing()
+        XCTAssertEqual(canvas.annotations.count, 1)
+        XCTAssertEqual(canvas.currentFontSize, 20, accuracy: 0.01)
+        let annotation = canvas.annotations[0]
+        let local = CGPoint(x: 200 - (canvas.selection?.minX ?? 0), y: 200 - (canvas.selection?.minY ?? 0))
+        canvas.beginTextEditing(at: local, existing: annotation)
+        XCTAssertNotNil(canvas.textEditingBox)
+        canvas.applyFontSize(32)
+        XCTAssertEqual(canvas.currentFontSize, 32, accuracy: 0.01)
+        canvas.cancelTextEditing()
+        XCTAssertNil(canvas.textEditingBox)
+        XCTAssertEqual(canvas.currentFontSize, 20, accuracy: 0.01, "取消编辑应恢复进入前的工具栏字号")
+        guard case let .text(_, string, fontSize, _) = canvas.annotations[0].kind else {
+            return XCTFail("Expected text annotation")
+        }
+        XCTAssertEqual(string, "Hello")
+        XCTAssertEqual(fontSize, 20, accuracy: 0.01)
+    }
+
+    func testZeroSizeSelectionPinShowsSelectAreaToast() {
+        drag(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 400, y: 300))
+        canvas.selection = CGRect(x: 40, y: 40, width: 0, height: 20)
+        canvas.toastText = nil
+        canvas.requestPin()
+        XCTAssertEqual(canvas.toastText, "请先选择区域")
+        canvas.selection = CGRect(x: 40, y: 40, width: 20, height: 0)
+        canvas.toastText = nil
+        canvas.requestCopy()
+        XCTAssertEqual(canvas.toastText, "请先选择区域")
+    }
+
 
     func testFontSizeAppliesToEditingAndCommittedText() throws {
         drag(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 500, y: 400))
@@ -134,19 +487,19 @@ final class CanvasInteractionTests: XCTestCase {
         XCTAssertEqual(box.textField.font?.pointSize ?? 0, 32, accuracy: 0.01)
 
         canvas.commitTextEditing()
-        guard case let .text(_, _, committedSize) = canvas.annotations[0].kind else {
+        guard case let .text(_, _, committedSize, _) = canvas.annotations[0].kind else {
             return XCTFail("Expected text annotation")
         }
         XCTAssertEqual(committedSize, 32, accuracy: 0.01)
 
         canvas.toolbar(EditorToolbarView(), perform: .selectFontSize(18))
-        guard case let .text(_, _, resized) = canvas.annotations[0].kind else {
+        guard case let .text(_, _, resized, _) = canvas.annotations[0].kind else {
             return XCTFail("Expected text annotation")
         }
         XCTAssertEqual(resized, 18, accuracy: 0.01)
 
         canvas.undo(nil)
-        guard case let .text(_, _, restored) = canvas.annotations[0].kind else {
+        guard case let .text(_, _, restored, _) = canvas.annotations[0].kind else {
             return XCTFail("Expected text annotation")
         }
         XCTAssertEqual(restored, 32, accuracy: 0.01)
@@ -167,7 +520,7 @@ final class CanvasInteractionTests: XCTestCase {
         XCTAssertEqual(box.frame.origin.y, originalOrigin.y + 20, accuracy: 0.5)
 
         canvas.commitTextEditing()
-        guard case let .text(origin, _, _) = canvas.annotations[0].kind else {
+        guard case let .text(origin, _, _, _) = canvas.annotations[0].kind else {
             return XCTFail("Expected text annotation")
         }
         XCTAssertEqual(origin.x, 130, accuracy: 0.5)
@@ -181,15 +534,26 @@ final class CanvasInteractionTests: XCTestCase {
         let box = try XCTUnwrap(canvas.textEditingBox)
         box.textField.stringValue = "Hello MyPaste"
         canvas.commitTextEditing()
-
-        drag(from: CGPoint(x: 220, y: 220), to: CGPoint(x: 270, y: 250))
-        guard case let .text(origin, _, fontSize) = canvas.annotations[0].kind else {
+        guard case let .text(before, _, _, wrapBefore) = canvas.annotations[0].kind else {
             return XCTFail("Expected text annotation")
         }
-        XCTAssertEqual(origin.x, 150, accuracy: 0.5)
-        XCTAssertEqual(origin.y, 130, accuracy: 0.5)
 
-        let textRect = TextMetrics.textRect(origin: origin, string: "Hello MyPaste", fontSize: fontSize)
+        drag(from: CGPoint(x: 220, y: 220), to: CGPoint(x: 270, y: 250))
+        guard case let .text(origin, _, fontSize, _) = canvas.annotations[0].kind else {
+            return XCTFail("Expected text annotation")
+        }
+        let textSize = TextMetrics.textRect(
+            origin: .zero,
+            string: "Hello MyPaste",
+            fontSize: fontSize,
+            wrapWidth: wrapBefore
+        ).size
+        let maxX = 400 - textSize.width
+        let maxY = 300 - textSize.height
+        XCTAssertEqual(origin.x, min(before.x + 50, max(0, maxX)), accuracy: 1)
+        XCTAssertEqual(origin.y, min(before.y + 30, max(0, maxY)), accuracy: 1)
+
+        let textRect = TextMetrics.textRect(origin: origin, string: "Hello MyPaste", fontSize: fontSize, wrapWidth: wrapBefore)
         let center = CGPoint(x: 100 + textRect.midX, y: 100 + textRect.midY)
         click(at: center)
         sendMouse(.leftMouseDown, at: center, clickCount: 2)
@@ -201,7 +565,7 @@ final class CanvasInteractionTests: XCTestCase {
         canvas.commitTextEditing()
 
         XCTAssertEqual(canvas.annotations.count, 1)
-        guard case let .text(updatedOrigin, updatedString, _) = canvas.annotations[0].kind else {
+        guard case let .text(updatedOrigin, updatedString, _, _) = canvas.annotations[0].kind else {
             return XCTFail("Expected text annotation")
         }
         XCTAssertEqual(updatedString, "Updated")
@@ -249,7 +613,7 @@ final class CanvasInteractionTests: XCTestCase {
         box.textField.stringValue = "Nudge"
         canvas.commitTextEditing()
 
-        guard case let .text(original, _, fontSize) = canvas.annotations[0].kind else {
+        guard case let .text(original, _, fontSize, _) = canvas.annotations[0].kind else {
             return XCTFail("Expected text annotation")
         }
         let textRect = TextMetrics.textRect(origin: original, string: "Nudge", fontSize: fontSize)
@@ -258,7 +622,7 @@ final class CanvasInteractionTests: XCTestCase {
         sendKey(keyCode: 124)
         sendKey(keyCode: 124)
         sendKey(keyCode: 124)
-        guard case let .text(nudged, _, _) = canvas.annotations[0].kind else {
+        guard case let .text(nudged, _, _, _) = canvas.annotations[0].kind else {
             return XCTFail("Expected text annotation")
         }
         XCTAssertEqual(nudged.x, original.x + 3, accuracy: 0.5)
@@ -266,7 +630,7 @@ final class CanvasInteractionTests: XCTestCase {
         // 连续方向键微调合并为一条撤销记录：一次撤销回到起点且不删除文字
         canvas.undo(nil)
         XCTAssertEqual(canvas.annotations.count, 1)
-        guard case let .text(restored, _, _) = canvas.annotations[0].kind else {
+        guard case let .text(restored, _, _, _) = canvas.annotations[0].kind else {
             return XCTFail("Expected text annotation")
         }
         XCTAssertEqual(restored.x, original.x, accuracy: 0.5)
@@ -317,7 +681,10 @@ final class CanvasInteractionTests: XCTestCase {
         sendMouse(.leftMouseDown, at: CGPoint(x: 150, y: 150), clickCount: 1)
         sendMouse(.leftMouseDragged, at: CGPoint(x: 200, y: 180), clickCount: 1)
         sendMouse(.leftMouseDragged, at: CGPoint(x: 260, y: 200), clickCount: 1)
+        XCTAssertEqual(canvas.annotations.count, 0, "拖动中不应把未完成的笔画写入已提交标注")
+        XCTAssertGreaterThanOrEqual(canvas.inProgressStrokePointCount, 3)
         sendMouse(.leftMouseUp, at: CGPoint(x: 260, y: 200), clickCount: 1)
+        XCTAssertEqual(canvas.inProgressStrokePointCount, 0)
         XCTAssertEqual(canvas.annotations.count, 1)
         guard case let .pen(points) = canvas.annotations[0].kind else {
             return XCTFail("Expected pen annotation")
@@ -483,7 +850,8 @@ final class CanvasInteractionTests: XCTestCase {
         canvas.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
         window.contentView = canvas
 
-        let mosaic = Annotation(kind: .mosaic(CGRect(x: 0, y: 0, width: 200, height: 200)), color: .red, lineWidth: 4)
+        // 马赛克不要铺满选区：点空白处移动选区，点标注则移动标注本身
+        let mosaic = Annotation(kind: .mosaic(CGRect(x: 0, y: 0, width: 80, height: 80)), color: .red, lineWidth: 4)
         let redSelection = CGRect(x: 100, y: 100, width: 200, height: 200)
         canvas.configureForSnapshot(
             selection: redSelection,
@@ -494,7 +862,7 @@ final class CanvasInteractionTests: XCTestCase {
             filled: false,
             withToolbar: false
         )
-        let samplePoint = CGPoint(x: 200, y: 200)
+        let samplePoint = CGPoint(x: 80, y: 80)
         let first = try XCTUnwrap(canvas.committedAnnotationLayer(for: redSelection, visibleAnnotations: canvas.annotations))
         let firstColor = try XCTUnwrap(PixelSampler(image: first).color(at: samplePoint))
         XCTAssertGreaterThan(firstColor.red, 0.8)

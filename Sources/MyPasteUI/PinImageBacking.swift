@@ -1,12 +1,19 @@
 import AppKit
+import ImageIO
+import MyPasteCore
 
-/// 贴图窗口只保留当前显示尺寸的位图；原图优先引用已归档的历史 PNG。
-/// 隐藏时释放显示位图；复制、保存或恢复显示时再按需解码原图。
-/// 剪贴板贴图没有历史文件，隐藏后仍须在内存里保留原图。
+/// 贴图窗口只保留当前显示尺寸的位图；原图优先引用贴图目录里的独立 PNG。
+/// 隐藏时释放显示位图并作废在途解码；复制、保存或恢复显示时再按需解码原图。
+/// 在写入独立文件之前，剪贴板贴图仍须在内存里保留原图。
 final class PinImageBacking {
     private var originalImage: CGImage?
     private var originalFileURL: URL?
     private var displayImage: CGImage?
+    private var displayRequestID: UInt64 = 0
+    private var originalUses = 0
+    private var deleteFileWhenIdle = false
+    private var deferredFileDeleter: ((URL) -> Bool)?
+    var onIdleFileDeletion: ((URL, Bool) -> Void)?
     let originalPixelSize: CGSize
 
     var retainedOriginalPixelCount: Int {
@@ -18,9 +25,16 @@ final class PinImageBacking {
     }
 
     var currentDisplayImage: CGImage? { displayImage }
+    var ownedFileURL: URL? { originalFileURL }
 
     var originalPixelWidth: Int { Int(originalPixelSize.width.rounded()) }
     var originalPixelHeight: Int { Int(originalPixelSize.height.rounded()) }
+
+    /// 测试用：已发出的显示重建请求代次
+    var displayRequestGeneration: UInt64 { displayRequestID }
+
+    /// 测试用：异步解码前睡眠，便于制造过期请求。
+    static var testingDecodeDelay: TimeInterval = 0
 
     init(image: CGImage, pointSize: CGSize, backingScale: CGFloat, originalFileURL: URL? = nil) {
         self.originalPixelSize = CGSize(width: image.width, height: image.height)
@@ -31,16 +45,27 @@ final class PinImageBacking {
         rebuildDisplay(from: image, pointSize: pointSize, backingScale: backingScale)
     }
 
+    /// 恢复路径：只读像素尺寸，不在主线程解码全分辨率原图。
+    init(fileURL: URL, pixelSize: CGSize, pointSize: CGSize, backingScale: CGFloat) {
+        self.originalPixelSize = pixelSize
+        self.originalFileURL = fileURL
+        rebuildDisplay(pointSize: pointSize, backingScale: backingScale)
+    }
+
     func attachOriginalFile(_ url: URL) {
         originalFileURL = url
         originalImage = nil
     }
 
+    /// 作废所有在途重建并释放显示位图。
     func releaseDisplay() {
+        displayRequestID &+= 1
         displayImage = nil
     }
 
     func rebuildDisplay(pointSize: CGSize, backingScale: CGFloat, completion: (() -> Void)? = nil) {
+        displayRequestID &+= 1
+        let request = displayRequestID
         if let source = originalImage {
             rebuildDisplay(from: source, pointSize: pointSize, backingScale: backingScale)
             completion?()
@@ -60,9 +85,11 @@ final class PinImageBacking {
             return
         }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let delay = Self.testingDecodeDelay
+            if delay > 0 { Thread.sleep(forTimeInterval: delay) }
             let loaded = Self.decode(url)
             DispatchQueue.main.async {
-                guard let self else {
+                guard let self, self.displayRequestID == request else {
                     completion?()
                     return
                 }
@@ -74,6 +101,25 @@ final class PinImageBacking {
         }
     }
 
+    func writeOriginal(to url: URL, completion: @escaping (Error?) -> Void) {
+        withOriginalImage { image in
+            guard let image else {
+                DispatchQueue.main.async { completion(ImageExporter.ExportError.decodeFailed) }
+                return
+            }
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    try ImageExporter.write(image, to: url, jpegQuality: AppSettings.shared.jpegQuality)
+                    DispatchQueue.main.async { completion(nil) }
+                } catch {
+                    DispatchQueue.main.async { completion(error) }
+                }
+            }
+        }
+    }
+
+    /// 复制 / 保存使用：不依赖窗口存活，解码结果通过回调交付。
+    /// 在途期间会推迟删除原图文件。
     func withOriginalImage(_ body: @escaping (CGImage?) -> Void) {
         if let originalImage {
             body(originalImage)
@@ -83,12 +129,63 @@ final class PinImageBacking {
             body(displayImage)
             return
         }
-        DispatchQueue.global(qos: .userInitiated).async {
+        retainOriginalAccess()
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let delay = Self.testingDecodeDelay
+            if delay > 0 { Thread.sleep(forTimeInterval: delay) }
             let loaded = Self.decode(url)
             DispatchQueue.main.async {
                 body(loaded)
+                self?.releaseOriginalAccess()
             }
         }
+    }
+
+    func retainOriginalAccess() {
+        originalUses += 1
+    }
+
+    func releaseOriginalAccess() {
+        originalUses = max(0, originalUses - 1)
+        if originalUses == 0, deleteFileWhenIdle, let url = originalFileURL {
+            finishDeferredDeletion(url)
+        }
+    }
+
+    /// 若仍有复制/保存在解码，推迟删除；返回是否已立即删除成功。
+    enum FileDeletion: Equatable {
+        case deleted
+        case deferred
+        case failed
+        case none
+    }
+
+    func scheduleFileDeletion(delete: @escaping (URL) -> Bool) -> FileDeletion {
+        guard let url = originalFileURL else { return .none }
+        if originalUses > 0 {
+            deleteFileWhenIdle = true
+            deferredFileDeleter = delete
+            return .deferred
+        }
+        return delete(url) ? .deleted : .failed
+    }
+
+    private func finishDeferredDeletion(_ url: URL) {
+        deleteFileWhenIdle = false
+        let ok = deferredFileDeleter?(url) ?? false
+        deferredFileDeleter = nil
+        let callback = onIdleFileDeletion
+        onIdleFileDeletion = nil
+        callback?(url, ok)
+    }
+
+    static func imagePixelSize(at url: URL) -> CGSize? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = props[kCGImagePropertyPixelWidth] as? NSNumber,
+              let height = props[kCGImagePropertyPixelHeight] as? NSNumber
+        else { return nil }
+        return CGSize(width: width.doubleValue, height: height.doubleValue)
     }
 
     private func rebuildDisplay(from source: CGImage, pointSize: CGSize, backingScale: CGFloat) {
@@ -105,7 +202,7 @@ final class PinImageBacking {
         max(1, Int((points * max(1, scale)).rounded()))
     }
 
-    private static func decode(_ url: URL) -> CGImage? {
+    static func decode(_ url: URL) -> CGImage? {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         return CGImageSourceCreateImageAtIndex(source, 0, nil)
     }

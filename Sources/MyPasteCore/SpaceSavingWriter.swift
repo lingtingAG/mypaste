@@ -40,6 +40,37 @@ public enum SpaceSavingWriter {
         }
     }
 
+    /// 只尝试 clone / 硬链接，不读取文件内容。成功返回 true。
+    public static func cloneOrLink(from source: URL, to destination: URL) -> Bool {
+        let fm = FileManager.default
+        do {
+            try SecureFileWriter.ensureDirectory(at: destination.deletingLastPathComponent())
+        } catch {
+            return false
+        }
+        if fm.fileExists(atPath: destination.path) {
+            try? fm.removeItem(at: destination)
+        }
+        guard fm.fileExists(atPath: source.path), isRegularFile(source) else { return false }
+        if cloneFile(from: source, to: destination) {
+            do {
+                try SecureFileWriter.normalizeFilePermissions(at: destination)
+                return true
+            } catch {
+                try? fm.removeItem(at: destination)
+                return false
+            }
+        }
+        do {
+            try fm.linkItem(at: source, to: destination)
+            try SecureFileWriter.normalizeFilePermissions(at: destination)
+            return true
+        } catch {
+            try? fm.removeItem(at: destination)
+            return false
+        }
+    }
+
     private static func isRegularFile(_ url: URL) -> Bool {
         (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true
     }

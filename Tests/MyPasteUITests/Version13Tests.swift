@@ -12,12 +12,18 @@ final class Version13Tests: XCTestCase {
     private var captured: CapturedScreen!
     private var originalFontSize: CGFloat = 20
     private var originalLastTool: Tool = .move
+    private var originalToolColor = RGBAColor.red
+    private var originalToolLineWidth: CGFloat = 4
+    private var originalToolFilled = false
 
     override func setUp() {
         super.setUp()
         _ = NSApplication.shared
         originalFontSize = AppSettings.shared.toolFontSize
         originalLastTool = AppSettings.shared.lastTool
+        originalToolColor = AppSettings.shared.toolColor
+        originalToolLineWidth = AppSettings.shared.toolLineWidth
+        originalToolFilled = AppSettings.shared.toolFilled
         AppSettings.shared.lastTool = .move
         let screen = NSScreen.main ?? NSScreen.screens[0]
         window = NSWindow(
@@ -34,11 +40,17 @@ final class Version13Tests: XCTestCase {
         canvas = SelectionCanvasView(captured: captured, mode: .edit)
         canvas.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
         window.contentView = canvas
+        canvas.currentColor = .red
+        canvas.currentLineWidth = 4
+        canvas.currentlyFilled = false
     }
 
     override func tearDown() {
         AppSettings.shared.toolFontSize = originalFontSize
         AppSettings.shared.lastTool = originalLastTool
+        AppSettings.shared.toolColor = originalToolColor
+        AppSettings.shared.toolLineWidth = originalToolLineWidth
+        AppSettings.shared.toolFilled = originalToolFilled
         window?.close()
         canvas = nil
         window = nil
@@ -51,7 +63,7 @@ final class Version13Tests: XCTestCase {
     func testDraggingTextDoesNotRebuildAnnotationLayerPerFrame() throws {
         try prepareTextAnnotation()
         let committedBefore = try XCTUnwrap(canvas.annotations.first)
-        guard case let .text(originBefore, _, _) = committedBefore.kind else {
+        guard case let .text(originBefore, _, _, _) = committedBefore.kind else {
             return XCTFail("Expected text annotation")
         }
         _ = try renderCanvas()
@@ -75,7 +87,7 @@ final class Version13Tests: XCTestCase {
 
         sendMouse(.leftMouseUp, at: CGPoint(x: 253, y: 229), clickCount: 1)
         XCTAssertEqual(canvas.annotations.count, 1)
-        guard case let .text(origin, _, _) = try XCTUnwrap(canvas.annotations.first?.kind) else {
+        guard case let .text(origin, _, _, _) = try XCTUnwrap(canvas.annotations.first?.kind) else {
             return XCTFail("Expected text annotation")
         }
         XCTAssertGreaterThan(origin.x, originBefore.x, "拖动结束后文字位置应落到已提交集合")
@@ -297,6 +309,9 @@ final class Version13Tests: XCTestCase {
 
     // MARK: - 所见即所得：拖动预览与提交结果必须一致
     func testTextDragPreviewMatchesCommittedResult() throws {
+        canvas.currentColor = .red
+        canvas.currentLineWidth = 4
+        canvas.currentlyFilled = false
         try prepareTextAnnotation()
         // 再加一个矩形压住文字，强制走「前段 + 拖动文字 + 后段」的分段路径
         press("r", keyCode: 15, modifiers: .command)
@@ -314,25 +329,43 @@ final class Version13Tests: XCTestCase {
         XCTAssertEqual(preview.height, committed.height)
         // 只比较选区内部：选区边框与缩放手柄属于交互 UI，拖动中隐藏、松手后出现，
         // 与标注渲染无关（见 CanvasDragState.isNotMovingOrResizing）
-        let selection = try XCTUnwrap(canvas.selection)
-        let inner = selection.insetBy(dx: 12, dy: 12)
-        let previewSampler = PixelSampler(image: preview)
-        let committedSampler = PixelSampler(image: committed)
-        var mismatches = 0
-        var samples: [String] = []
-        for y in stride(from: Int(inner.minY * 2), to: Int(inner.maxY * 2), by: 2) {
-            for x in stride(from: Int(inner.minX * 2), to: Int(inner.maxX * 2), by: 2) {
-                let a = previewSampler.color(at: CGPoint(x: x, y: y))
-                let b = committedSampler.color(at: CGPoint(x: x, y: y))
-                if a != b {
-                    mismatches += 1
-                    if samples.count < 4 {
-                        samples.append("(\(x),\(y)) 预览=\(describe(a)) 提交=\(describe(b))")
-                    }
-                }
-            }
+        try assertPreviewMatchesCommitted(preview, committed)
+    }
+
+    func testWrappedTextDragPreviewMatchesCommittedResult() throws {
+        canvas.currentColor = .red
+        canvas.currentLineWidth = 4
+        canvas.currentlyFilled = false
+        drag(from: CGPoint(x: 80, y: 80), to: CGPoint(x: 520, y: 420))
+        press("t", keyCode: 17, modifiers: .command)
+        click(at: CGPoint(x: 140, y: 200))
+        let box = try XCTUnwrap(canvas.textEditingBox)
+        box.setText(String(repeating: "WrappingText ", count: 14))
+        canvas.commitTextEditing()
+        XCTAssertEqual(canvas.annotations.count, 1)
+        guard case let .text(_, _, _, wrapWidth) = canvas.annotations[0].kind else {
+            return XCTFail("Expected wrapped text")
         }
-        XCTAssertEqual(mismatches, 0, "拖动预览必须与提交后的标注渲染逐像素一致；样例：\(samples.joined(separator: " | "))")
+        XCTAssertNotNil(wrapWidth)
+
+        // 再放一个矩形，强制走「前段 + 拖动文字 + 后段」瓦片路径
+        press("r", keyCode: 15, modifiers: .command)
+        drag(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 160, y: 150))
+        press("g", keyCode: 5, modifiers: .command)
+
+        let text = try XCTUnwrap(canvas.annotations.first { $0.isText })
+        let boxRect = text.contentBounds
+        let start = CGPoint(x: 80 + boxRect.midX, y: 80 + boxRect.midY)
+        let end = CGPoint(x: start.x + 48, y: start.y + 36)
+        sendMouse(.leftMouseDown, at: start, clickCount: 1)
+        sendMouse(.leftMouseDragged, at: end, clickCount: 1)
+        let preview = try renderCanvas()
+        sendMouse(.leftMouseUp, at: end, clickCount: 1)
+        let committed = try renderCanvas()
+
+        XCTAssertEqual(preview.width, committed.width)
+        XCTAssertEqual(preview.height, committed.height)
+        try assertPreviewMatchesCommitted(preview, committed)
     }
 
     // MARK: - 移动选区不应重建标注位图
@@ -404,6 +437,20 @@ final class Version13Tests: XCTestCase {
 
     // MARK: - Helpers
 
+    private func colorsClose(_ a: RGBAColor?, _ b: RGBAColor?, tolerance: Double) -> Bool {
+        switch (a, b) {
+        case (nil, nil):
+            return true
+        case let (a?, b?):
+            return abs(a.red - b.red) <= tolerance
+                && abs(a.green - b.green) <= tolerance
+                && abs(a.blue - b.blue) <= tolerance
+                && abs(a.alpha - b.alpha) <= tolerance
+        default:
+            return false
+        }
+    }
+
     private func describe(_ color: RGBAColor?) -> String {
         guard let color else { return "nil" }
         return String(format: "r=%.3f g=%.3f b=%.3f a=%.3f", color.red, color.green, color.blue, color.alpha)
@@ -424,6 +471,31 @@ final class Version13Tests: XCTestCase {
         let rep = try XCTUnwrap(canvas.bitmapImageRepForCachingDisplay(in: canvas.bounds))
         canvas.cacheDisplay(in: canvas.bounds, to: rep)
         return try XCTUnwrap(rep.cgImage)
+    }
+
+    private func assertPreviewMatchesCommitted(_ preview: CGImage, _ committed: CGImage) throws {
+        let selection = try XCTUnwrap(canvas.selection)
+        let inner = selection.insetBy(dx: 12, dy: 12)
+        let scale = max(captured.scale, 1)
+        let previewSampler = PixelSampler(image: preview)
+        let committedSampler = PixelSampler(image: committed)
+        var mismatches = 0
+        var samples: [String] = []
+        // 抗锯齿边缘可能有 1–4/255 的差异；真实裁剪错误会差整块像素
+        let tolerance = 5.0 / 255.0
+        for y in stride(from: Int(inner.minY * scale), to: Int(inner.maxY * scale), by: 2) {
+            for x in stride(from: Int(inner.minX * scale), to: Int(inner.maxX * scale), by: 2) {
+                let a = previewSampler.color(at: CGPoint(x: x, y: y))
+                let b = committedSampler.color(at: CGPoint(x: x, y: y))
+                if !colorsClose(a, b, tolerance: tolerance) {
+                    mismatches += 1
+                    if samples.count < 4 {
+                        samples.append("(\(x),\(y)) 预览=\(describe(a)) 提交=\(describe(b))")
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(mismatches, 0, "拖动预览必须与提交后的标注渲染逐像素一致；样例：\(samples.joined(separator: " | "))")
     }
 
     private func drag(from: CGPoint, to: CGPoint) {

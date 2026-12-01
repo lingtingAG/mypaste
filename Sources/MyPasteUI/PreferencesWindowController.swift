@@ -38,6 +38,7 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
     private var historyDiskPopup: NSPopUpButton?
     private var saveFormatPopup: NSPopUpButton?
     private var jpegQualityPopup: NSPopUpButton?
+    private var delayPopup: NSPopUpButton?
     private var permissionLabel: NSTextField?
     private var permissionButton: NSButton?
     // 使用说明的说明行与快捷键表：快捷键被改动后要同步刷新
@@ -221,11 +222,23 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         jpegQualityPopup.controlSize = .regular
         self.jpegQualityPopup = jpegQualityPopup
 
+        let delayPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+        for (title, seconds) in [("立即", 0), ("3 秒", 3), ("5 秒", 5)] {
+            delayPopup.addItem(withTitle: title)
+            delayPopup.lastItem?.tag = seconds
+        }
+        delayPopup.target = self
+        delayPopup.action = #selector(captureDelayChanged(_:))
+        delayPopup.controlSize = .regular
+        delayPopup.toolTip = "倒计时期间可先打开菜单或提示，按 Esc 取消"
+        self.delayPopup = delayPopup
+
         let screenshotSection = makeSection(
             title: "截图与保存",
             rows: [
                 makeRow(title: "复制后播放声音", control: sound),
                 makeRow(title: "显示放大镜与像素取色", control: magnifier),
+                makeRow(title: "截图倒计时", control: delayPopup),
                 makeRow(title: "复制后自动保存到文件夹", control: autoSave),
                 makeRow(title: "默认保存格式", control: saveFormatPopup),
                 makeRow(title: "JPEG 质量", control: jpegQualityPopup),
@@ -383,8 +396,12 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
 
     private static let usageNotes = """
     贴图右键菜单里的「隐藏贴图」只是把贴图收起来，之后可从菜单栏「显示全部贴图」恢复；\
-    「删除贴图」会彻底移除这张贴图，不可恢复。取色器模式下单击屏幕即可复制颜色，Esc 退出。\
-    已有标注时不能再改选区（⌘A 或点击选区外都会提示），要换区域请按 Esc 重新截图；尚无标注时可重新拖选。
+    「删除贴图」会彻底移除这张贴图，不可恢复。贴图原图独立保存在本机，重启应用后仍会恢复；\
+    删除或清理历史记录不会影响仍打开的贴图。取色器模式下单击屏幕即可复制颜色，Esc 退出。\
+    单击已提交的矩形、椭圆、箭头、画笔、马赛克、模糊或序号标注后，可改颜色、粗细、填充、位置和大小；\
+    文本支持多行（Enter 换行，⌘Enter 确认）。无选区时按 ⌘P 会提示先选择区域。\
+    已有标注时不能再改选区（⌘A 或点击选区外都会提示），要换区域请按 Esc 重新截图；尚无标注时可重新拖选。\
+    可在设置或菜单栏中开启 3 秒或 5 秒截图倒计时，方便先打开菜单或提示；倒计时期间按 Esc 取消。
     """
 
     private func displayPath(_ url: URL) -> String {
@@ -472,6 +489,12 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         if let popup = saveFormatPopup {
             let raw = settings.saveFormat.rawValue
             if let index = popup.itemArray.firstIndex(where: { ($0.representedObject as? String) == raw }) {
+                popup.selectItem(at: index)
+            }
+        }
+        if let popup = delayPopup {
+            let seconds = settings.captureDelaySeconds
+            if let index = popup.itemArray.firstIndex(where: { $0.tag == seconds }) {
                 popup.selectItem(at: index)
             }
         }
@@ -571,6 +594,10 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         let tag = sender.selectedTag()
         guard tag > 0 else { return }
         settings.jpegQuality = CGFloat(tag) / 100
+    }
+
+    @objc private func captureDelayChanged(_ sender: NSPopUpButton) {
+        settings.captureDelaySeconds = sender.selectedTag()
     }
 
     private func refreshJPEGQualityState() {

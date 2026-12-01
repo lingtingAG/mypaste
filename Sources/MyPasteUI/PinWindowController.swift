@@ -143,6 +143,7 @@ final class PinContentView: NSView {
         highQualityRedraw = nil
         isInteractivelyResizing = false
         layerContentsRedrawPolicy = .duringViewResize
+        guard window?.isVisible != false else { return }
         rebuildDisplayForCurrentWindow()
     }
 
@@ -154,6 +155,13 @@ final class PinContentView: NSView {
     }
 
     fileprivate func releaseDisplayPixels() {
+        backing.releaseDisplay()
+    }
+
+    fileprivate func cancelPendingDisplayWork() {
+        highQualityRedraw?.cancel()
+        highQualityRedraw = nil
+        isInteractivelyResizing = false
         backing.releaseDisplay()
     }
 
@@ -436,6 +444,7 @@ final class PinContentView: NSView {
 
     @objc func copyForUser() {
         if let originalText {
+            ExportGeneration.shared.claim()
             PasteboardWriter.writeText(originalText)
             flash("已复制文本")
             playSound()
@@ -449,15 +458,25 @@ final class PinContentView: NSView {
     }
 
     private func copyOriginalImage() {
+        let token = ExportGeneration.shared.claim()
+        let backing = self.backing
         backing.withOriginalImage { [weak self] image in
-            guard let self else { return }
+            guard ExportGeneration.shared.isCurrent(token) else { return }
             guard let image else {
-                self.flash("复制失败")
+                if let self {
+                    self.flash("复制失败")
+                } else {
+                    AppNotice.show(title: "复制失败", duration: 2, dedupe: false)
+                }
                 return
             }
             PasteboardWriter.writeImage(image)
-            self.flash("已复制图片")
-            self.playSound()
+            if let self {
+                self.flash("已复制图片")
+                self.playSound()
+            } else {
+                AppNotice.show(title: "已复制图片", duration: 1.8, dedupe: false)
+            }
         }
     }
 
@@ -475,42 +494,24 @@ final class PinContentView: NSView {
             at: AppSettings.shared.saveDirectory
         )
         NSApp.activate()
-        // panel 必须被闭包强持有：sheet 结束后 AppKit 可能释放面板，weak 会让保存静默丢失
-        panel.beginSheetModal(for: window) { [weak self, weak window] response in
-            guard let self, let window else {
-                if response == .OK {
-                    AppNotice.show(title: "保存未完成", detail: "窗口已关闭，请重试。", duration: 2.5, dedupe: false)
-                }
-                return
-            }
-            if response == .OK, let url = panel.url {
-                // 先取原图（可能要从历史文件解码），再在后台编码写盘
-                self.backing.withOriginalImage { [weak self] image in
-                    guard let self else { return }
-                    guard let image else {
-                        Self.presentSaveError(ImageExporter.ExportError.decodeFailed, window: window)
-                        return
-                    }
-                    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                        var failure: Error?
-                        do {
-                            try ImageExporter.write(image, to: url, jpegQuality: AppSettings.shared.jpegQuality)
-                        } catch {
-                            failure = error
-                        }
-                        DispatchQueue.main.async {
-                            if let failure {
-                                Self.presentSaveError(failure, window: window)
-                            } else {
-                                self?.flash("已保存")
-                                self?.playSound()
-                            }
-                        }
-                    }
+        // 面板确认后只依赖 backing，窗口随后关闭也不能取消已确认的保存
+        let backing = self.backing
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let url = panel.url else { return }
+            backing.writeOriginal(to: url) { [weak self] error in
+                if let error {
+                    Self.presentSaveError(error, window: self?.window)
+                } else if let self, self.window?.isVisible == true {
+                    self.flash("已保存")
+                    self.playSound()
+                } else {
+                    AppNotice.show(title: "已保存", detail: url.lastPathComponent, duration: 1.8, dedupe: false)
                 }
             }
-            window.makeKey()
-            window.makeFirstResponder(self)
+            self?.window?.makeKey()
+            if let self {
+                self.window?.makeFirstResponder(self)
+            }
         }
     }
 
@@ -568,12 +569,14 @@ final class PinContentView: NSView {
     @objc private func setOpacity(_ sender: NSMenuItem) {
         window?.alphaValue = CGFloat(sender.tag) / 100
         flash("不透明度 \(sender.tag)%")
+        if let controller { controller.onGeometryChanged?(controller) }
     }
 
     @objc private func toggleAlwaysOnTop() {
         alwaysOnTop.toggle()
         window?.level = alwaysOnTop ? .floating : .normal
         flash(alwaysOnTop ? "已置顶" : "已取消置顶")
+        if let controller { controller.onGeometryChanged?(controller) }
     }
 
     @objc private func hidePin() {
@@ -607,6 +610,10 @@ final class PinContentView: NSView {
         NSSound(named: "Tink")?.play()
     }
 
+    func writeOriginal(to url: URL, completion: @escaping (Error?) -> Void) {
+        backing.writeOriginal(to: url, completion: completion)
+    }
+
     func updateAlwaysOnTop(_ value: Bool) {
         alwaysOnTop = value
         window?.level = value ? .floating : .normal
@@ -616,6 +623,9 @@ final class PinContentView: NSView {
 public final class PinWindowController: NSWindowController, NSWindowDelegate {
     public let initialDisplaySize: CGSize
     public let originalText: String?
+    let persistenceID: UUID
+    var ownedFileURL: URL? { content.backing.ownedFileURL }
+    var isAlwaysOnTop: Bool { content.alwaysOnTop }
     /// 调试 / 测试用：连续缩放期间不做高质量整图重绘
     var isInteractivelyResizing: Bool { content.isInteractivelyResizing }
     var retainedOriginalPixelCount: Int { content.backing.retainedOriginalPixelCount }
@@ -635,27 +645,80 @@ public final class PinWindowController: NSWindowController, NSWindowDelegate {
         content.backing.withOriginalImage(body)
     }
 
+    func writeOriginal(to url: URL, completion: @escaping (Error?) -> Void) {
+        content.writeOriginal(to: url, completion: completion)
+    }
+
     var onCloseRequested: ((PinWindowController) -> Void)?
     var onHideRequested: ((PinWindowController) -> Void)?
+    var onGeometryChanged: ((PinWindowController) -> Void)?
     private var didRequestClose = false
 
     private let content: PinContentView
 
-    init(image: CGImage, frame: CGRect, originalText: String?, originalFileURL: URL? = nil) {
-        self.initialDisplaySize = frame.size
-        self.originalText = originalText
-        let panel = PinWindow(
-            contentRect: CGRect(origin: .zero, size: frame.size),
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
+    var onOwnedFileDeleted: ((URL, Bool) -> Void)?
+
+    convenience init(
+        image: CGImage,
+        frame: CGRect,
+        originalText: String?,
+        originalFileURL: URL? = nil,
+        persistenceID: UUID = UUID(),
+        initialDisplaySize: CGSize? = nil
+    ) {
+        let panel = Self.makePanel(frame: frame)
         let backing = PinImageBacking(
             image: image,
             pointSize: frame.size,
             backingScale: panel.backingScaleFactor,
             originalFileURL: originalFileURL
         )
+        self.init(
+            panel: panel,
+            backing: backing,
+            frame: frame,
+            originalText: originalText,
+            persistenceID: persistenceID,
+            initialDisplaySize: initialDisplaySize
+        )
+    }
+
+    convenience init(
+        fileURL: URL,
+        pixelSize: CGSize,
+        frame: CGRect,
+        originalText: String?,
+        persistenceID: UUID,
+        initialDisplaySize: CGSize? = nil
+    ) {
+        let panel = Self.makePanel(frame: frame)
+        let backing = PinImageBacking(
+            fileURL: fileURL,
+            pixelSize: pixelSize,
+            pointSize: frame.size,
+            backingScale: panel.backingScaleFactor
+        )
+        self.init(
+            panel: panel,
+            backing: backing,
+            frame: frame,
+            originalText: originalText,
+            persistenceID: persistenceID,
+            initialDisplaySize: initialDisplaySize
+        )
+    }
+
+    private init(
+        panel: PinWindow,
+        backing: PinImageBacking,
+        frame: CGRect,
+        originalText: String?,
+        persistenceID: UUID,
+        initialDisplaySize: CGSize?
+    ) {
+        self.initialDisplaySize = Self.resolvedBaseline(initialDisplaySize, frame: frame)
+        self.originalText = originalText
+        self.persistenceID = persistenceID
         let view = PinContentView(backing: backing, originalText: originalText)
         view.frame = CGRect(origin: .zero, size: frame.size)
         view.autoresizingMask = [.width, .height]
@@ -685,10 +748,34 @@ public final class PinWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    private static func makePanel(frame: CGRect) -> PinWindow {
+        PinWindow(
+            contentRect: CGRect(origin: .zero, size: frame.size),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+    }
+
+    private static func resolvedBaseline(_ size: CGSize?, frame: CGRect) -> CGSize {
+        if let size, size.width >= 1, size.height >= 1 { return size }
+        return frame.size
+    }
+
+    func scheduleOwnedFileDeletion(delete: @escaping (URL) -> Bool) -> PinImageBacking.FileDeletion {
+        content.backing.onIdleFileDeletion = { [weak self] url, ok in
+            let callback = self?.onOwnedFileDeleted
+            self?.onOwnedFileDeleted = nil
+            callback?(url, ok)
+        }
+        return content.backing.scheduleFileDeletion(delete: delete)
+    }
+
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     public func show() {
         window?.orderFrontRegardless()
+        content.rebuildDisplayForCurrentWindow()
     }
 
     public func showWindowIfHidden() {
@@ -697,11 +784,35 @@ public final class PinWindowController: NSWindowController, NSWindowDelegate {
     }
 
     public func orderOut() {
+        content.cancelPendingDisplayWork()
         content.releaseDisplayPixels()
         window?.orderOut(nil)
+        onGeometryChanged?(self)
+    }
+
+    func setAlwaysOnTop(_ value: Bool) {
+        content.updateAlwaysOnTop(value)
+    }
+
+    public func windowDidChangeScreen(_ notification: Notification) {
+        content.rebuildDisplayForCurrentWindow()
+        onGeometryChanged?(self)
+    }
+
+    public func windowDidChangeBackingProperties(_ notification: Notification) {
+        content.rebuildDisplayForCurrentWindow()
+    }
+
+    public func windowDidMove(_ notification: Notification) {
+        onGeometryChanged?(self)
+    }
+
+    public func windowDidResize(_ notification: Notification) {
+        onGeometryChanged?(self)
     }
 
     public func closePin() {
+        content.cancelPendingDisplayWork()
         guard !didRequestClose else { return }
         didRequestClose = true
         guard let window else {

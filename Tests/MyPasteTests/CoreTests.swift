@@ -296,7 +296,7 @@ final class CoreTests: XCTestCase {
         context.fill(CGRect(x: 0, y: 0, width: 180, height: 90))
         let image = try XCTUnwrap(context.makeImage())
         let annotation = Annotation(
-            kind: .text(origin: CGPoint(x: 20, y: 20), string: "Hi", fontSize: 24),
+            kind: .text(origin: CGPoint(x: 20, y: 20), string: "Hi", fontSize: 24, wrapWidth: nil),
             color: .red,
             lineWidth: 4
         )
@@ -314,6 +314,122 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(padding.blue, background.blue, accuracy: 0.03)
     }
 
+    func testMultilineTextSizeGrowsByLineAndKeepsSingleLineMetrics() {
+        let fontSize: CGFloat = 20
+        let single = TextMetrics.textSize("Hello", fontSize: fontSize)
+        let manual = ("Hello" as NSString).size(withAttributes: [.font: TextMetrics.font(size: fontSize)])
+        XCTAssertEqual(single.width, ceil(manual.width), accuracy: 0.01)
+        XCTAssertEqual(single.height, ceil(max(manual.height, fontSize)), accuracy: 0.01)
+
+        let two = TextMetrics.textSize("Hello\nHello", fontSize: fontSize)
+        XCTAssertGreaterThan(two.height, single.height + 8)
+        XCTAssertEqual(two.width, single.width, accuracy: 0.01)
+    }
+
+    func testCRLFParagraphsDoNotInsertExtraBlankLines() {
+        let lf = TextMetrics.paragraphs(in: "A\nB")
+        let crlf = TextMetrics.paragraphs(in: "A\r\nB")
+        let cr = TextMetrics.paragraphs(in: "A\rB")
+        XCTAssertEqual(lf, ["A", "B"])
+        XCTAssertEqual(crlf, ["A", "B"])
+        XCTAssertEqual(cr, ["A", "B"])
+        let fontSize: CGFloat = 20
+        XCTAssertEqual(
+            TextMetrics.textSize("A\r\nB", fontSize: fontSize).height,
+            TextMetrics.textSize("A\nB", fontSize: fontSize).height,
+            accuracy: 0.01
+        )
+        XCTAssertEqual(TextMetrics.wrappedLines("A\r\nB", fontSize: fontSize, wrapWidth: nil), ["A", "B"])
+    }
+
+    func testWrapWidthIfNeededOnlyWhenTextActuallyWraps() throws {
+        let fontSize: CGFloat = 20
+        let layout: CGFloat = 200
+        XCTAssertNil(TextMetrics.wrapWidthIfNeeded("Hi", fontSize: fontSize, layoutWidth: layout))
+        XCTAssertEqual(
+            try XCTUnwrap(TextMetrics.wrapWidthIfNeeded("A\nB", fontSize: fontSize, layoutWidth: layout)),
+            layout,
+            accuracy: 0.01
+        )
+        let long = String(repeating: "WrappingText ", count: 12)
+        XCTAssertEqual(
+            try XCTUnwrap(TextMetrics.wrapWidthIfNeeded(long, fontSize: fontSize, layoutWidth: layout)),
+            layout,
+            accuracy: 0.01
+        )
+        let tight = TextMetrics.textSize("Hi", fontSize: fontSize)
+        let padded = TextMetrics.textSize("Hi", fontSize: fontSize, wrapWidth: layout)
+        XCTAssertEqual(tight.width, padded.width, accuracy: 0.01)
+        XCTAssertLessThan(tight.width, 80)
+    }
+
+    func testWrappedTextMetricsMatchHitTestAndStayNarrow() {
+        let text = String(repeating: "HelloWorld ", count: 10)
+        let fontSize: CGFloat = 18
+        let wrap: CGFloat = 90
+        let single = TextMetrics.textSize(text, fontSize: fontSize)
+        let wrapped = TextMetrics.textSize(text, fontSize: fontSize, wrapWidth: wrap)
+        XCTAssertGreaterThan(wrapped.height, single.height)
+        XCTAssertLessThanOrEqual(wrapped.width, ceil(wrap))
+        XCTAssertGreaterThan(wrapped.width, wrap * 0.4)
+        XCTAssertGreaterThan(TextMetrics.wrappedLines(text, fontSize: fontSize, wrapWidth: wrap).count, 1)
+
+        let annotation = Annotation(
+            kind: .text(origin: CGPoint(x: 4, y: 4), string: text, fontSize: fontSize, wrapWidth: wrap),
+            color: .red
+        )
+        let rect = annotation.contentBounds
+        XCTAssertLessThanOrEqual(rect.width, wrap + TextMetrics.padding.width * 2 + 0.5)
+        XCTAssertGreaterThan(rect.width, wrap * 0.4)
+        XCTAssertGreaterThan(rect.height, single.height + TextMetrics.padding.height * 2)
+        XCTAssertTrue(annotation.hitTest(CGPoint(x: rect.midX, y: rect.maxY - 6)))
+        XCTAssertFalse(annotation.hitTest(CGPoint(x: rect.midX, y: rect.maxY + 20)))
+    }
+
+    func testAnnotationTranslateAndResizePreserveKind() {
+        let original = Annotation(kind: .rectangle(CGRect(x: 10, y: 20, width: 40, height: 20)), color: .red, lineWidth: 4)
+        let moved = original.translated(by: CGPoint(x: 5, y: -3))
+        guard case let .rectangle(rect) = moved.kind else {
+            return XCTFail("Expected rectangle")
+        }
+        XCTAssertEqual(rect, CGRect(x: 15, y: 17, width: 40, height: 20))
+
+        let resized = original.mapped(
+            from: original.contentBounds,
+            to: CGRect(x: 10, y: 20, width: 80, height: 40)
+        )
+        guard case let .rectangle(bigger) = resized.kind else {
+            return XCTFail("Expected rectangle")
+        }
+        XCTAssertEqual(bigger.width, 80, accuracy: 0.01)
+        XCTAssertEqual(bigger.height, 40, accuracy: 0.01)
+    }
+
+    func testMappingUnwrappedTextHorizontallyCreatesWrapWidth() throws {
+        let text = Annotation(
+            kind: .text(origin: CGPoint(x: 10, y: 20), string: "Hello World Hello World", fontSize: 20, wrapWidth: nil),
+            color: .red
+        )
+        let bounds = text.contentBounds
+        let wider = CGRect(x: bounds.minX, y: bounds.minY, width: bounds.width * 1.4, height: bounds.height)
+        XCTAssertEqual(text.mapped(from: bounds, to: wider), text, "拉宽未折行文本应保持原几何")
+
+        let narrower = CGRect(x: bounds.minX, y: bounds.minY, width: bounds.width * 0.4, height: bounds.height)
+        let resized = text.mapped(from: bounds, to: narrower)
+        guard case let .text(origin, string, fontSize, wrapWidth) = resized.kind else {
+            return XCTFail("Expected text annotation")
+        }
+        XCTAssertEqual(string, "Hello World Hello World")
+        XCTAssertEqual(origin.x, bounds.minX, accuracy: 0.5)
+        let wrap = try XCTUnwrap(wrapWidth)
+        XCTAssertLessThan(wrap, bounds.width)
+        XCTAssertGreaterThan(
+            TextMetrics.textSize(string, fontSize: fontSize, wrapWidth: wrap).height,
+            TextMetrics.textSize(string, fontSize: 20).height
+        )
+    }
+
+
     func testAllAnnotationTypesRenderWithoutCrash() throws {
         let image = try makeTestImage(width: 600, height: 400)
         let annotations: [Annotation] = [
@@ -322,7 +438,7 @@ final class CoreTests: XCTestCase {
             Annotation(kind: .arrow(from: CGPoint(x: 10, y: 80), to: CGPoint(x: 140, y: 140)), color: .orange),
             Annotation(kind: .pen(points: [CGPoint(x: 20, y: 150), CGPoint(x: 40, y: 140), CGPoint(x: 80, y: 180)]), color: .purple),
             Annotation(kind: .marker(points: [CGPoint(x: 30, y: 210), CGPoint(x: 160, y: 210)]), color: .yellow),
-            Annotation(kind: .text(origin: CGPoint(x: 20, y: 240), string: "Hello 截图", fontSize: 20), color: .red),
+            Annotation(kind: .text(origin: CGPoint(x: 20, y: 240), string: "Hello 截图", fontSize: 20, wrapWidth: nil), color: .red),
             Annotation(kind: .mosaic(CGRect(x: 200, y: 20, width: 100, height: 80)), color: .red),
             Annotation(kind: .blur(CGRect(x: 300, y: 20, width: 100, height: 80)), color: .red),
             Annotation(kind: .number(center: CGPoint(x: 250, y: 160), value: 1), color: .red),
@@ -1222,6 +1338,228 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(settings.pinLimit, 5)
         settings.pinLimit = 500
         XCTAssertEqual(settings.pinLimit, 100)
+    }
+
+    func testCaptureDelaySecondsOnlyAllowsZeroThreeOrFive() throws {
+        let suite = "com.mypaste.tests.delay"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        XCTAssertEqual(settings.captureDelaySeconds, 0)
+        settings.captureDelaySeconds = 3
+        XCTAssertEqual(settings.captureDelaySeconds, 3)
+        settings.captureDelaySeconds = 5
+        XCTAssertEqual(settings.captureDelaySeconds, 5)
+        settings.captureDelaySeconds = 4
+        XCTAssertEqual(settings.captureDelaySeconds, 0)
+        settings.captureDelaySeconds = -1
+        XCTAssertEqual(settings.captureDelaySeconds, 0)
+    }
+
+    func testAppVersionIsParameterized() {
+        XCTAssertFalse(AppVersion.marketing.isEmpty)
+        XCTAssertFalse(AppVersion.build.isEmpty)
+        XCTAssertFalse(AppVersion.build.contains(" "), "build should be a numeric string")
+        XCTAssertNotEqual(AppVersion.marketing + "/" + AppVersion.build, "1.0.0/1")
+        XCTAssertNotNil(
+            AppVersion.marketing.range(of: #"^[0-9]+(\.[0-9]+)+$"#, options: .regularExpression),
+            "marketing should match the build script (e.g. 1.4.0)"
+        )
+        XCTAssertNotNil(
+            AppVersion.build.range(of: #"^[0-9]+$"#, options: .regularExpression),
+            "build should be a decimal integer"
+        )
+    }
+
+    func testPinStoreFileSurvivesHistoryPrune() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mypaste-lifetime-\(UUID().uuidString)", isDirectory: true)
+        let historyRoot = root.appendingPathComponent("History", isDirectory: true)
+        let pinRoot = root.appendingPathComponent("Pins", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let history = HistoryStore(rootURL: historyRoot)
+        let pins = PinStore(rootURL: pinRoot)
+        let image = try makeTestImage(width: 40, height: 30)
+        let entry = try history.recordSync(image, limit: 20)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: entry.url.path))
+
+        let owned = try pins.adopt(image: image, sourceURL: entry.url)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: owned.path))
+        XCTAssertTrue(owned.path.hasPrefix(pinRoot.path))
+
+        history.delete(entry)
+        // 等待异步删除落盘
+        let deadline = Date().addingTimeInterval(3)
+        while FileManager.default.fileExists(atPath: entry.url.path), Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: entry.url.path), "删除历史记录后历史文件应消失")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: owned.path), "贴图独立文件不应随历史清理消失")
+        let source = CGImageSourceCreateWithURL(owned as CFURL, nil)
+        XCTAssertNotNil(source)
+        XCTAssertNotNil(source.flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) })
+
+        let record = PersistedPin(
+            fileName: owned.lastPathComponent,
+            frame: CGRect(x: 10, y: 20, width: 80, height: 60),
+            initialDisplaySize: CGSize(width: 80, height: 60),
+            isHidden: true
+        )
+        try pins.saveRecords([record])
+        let loaded = pins.loadRecords()
+        XCTAssertEqual(loaded.count, 1)
+        XCTAssertEqual(loaded[0].fileName, record.fileName)
+        XCTAssertEqual(loaded[0].frame, record.frame)
+        XCTAssertEqual(loaded[0].isHidden, true)
+        XCTAssertEqual(loaded[0].fileURL?.lastPathComponent, record.fileName)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: loaded[0].fileURL!.path))
+        if case let .success(pins) = pins.loadManifest() {
+            XCTAssertEqual(pins.count, 1)
+        } else {
+            XCTFail("刚写入的清单应成功读取")
+        }
+    }
+
+    func testZeroByteAndBlankPinManifestIsCorruptedAndDoesNotOverwrite() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mypaste-manifest-empty-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = PinStore(rootURL: root)
+        try Data().write(to: store.manifestURL)
+        XCTAssertEqual(store.loadManifest(), .corrupted)
+        XCTAssertFalse(store.canOverwriteManifest)
+        XCTAssertThrowsError(try store.saveRecords([]))
+        XCTAssertEqual(try Data(contentsOf: store.manifestURL).count, 0)
+
+        try Data([0x20, 0x0A, 0x09]).write(to: store.manifestURL)
+        XCTAssertEqual(store.loadManifest(), .corrupted)
+        XCTAssertFalse(store.canOverwriteManifest)
+        let blank = try Data(contentsOf: store.manifestURL)
+        XCTAssertThrowsError(try store.saveRecords([]))
+        XCTAssertEqual(try Data(contentsOf: store.manifestURL), blank)
+    }
+
+    func testSaveRecordsReChecksDiskAndDoesNotOverwriteRuntimeCorruption() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mypaste-manifest-runtime-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = PinStore(rootURL: root)
+        try store.saveRecords([])
+        XCTAssertTrue(store.canOverwriteManifest)
+        let garbage = Data("{ truncated".utf8)
+        try garbage.write(to: store.manifestURL)
+        XCTAssertFalse(store.canOverwriteManifest)
+        XCTAssertThrowsError(try store.saveRecords([]))
+        XCTAssertEqual(try Data(contentsOf: store.manifestURL), garbage)
+    }
+
+    func testPinManifestMissingIsEmptyAndWritable() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mypaste-manifest-missing-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = PinStore(rootURL: root)
+        XCTAssertEqual(store.loadManifest(), .missing)
+        XCTAssertTrue(store.canOverwriteManifest)
+        try store.saveRecords([])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: store.manifestURL.path))
+    }
+
+    func testCorruptPinManifestDoesNotOverwrite() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mypaste-manifest-corrupt-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = PinStore(rootURL: root)
+        let original = Data("{ not-json ".utf8)
+        try original.write(to: store.manifestURL)
+        XCTAssertEqual(store.loadManifest(), .corrupted)
+        XCTAssertFalse(store.canOverwriteManifest)
+        XCTAssertThrowsError(try store.saveRecords([])) { error in
+            XCTAssertEqual(error as? PinStore.PinStoreError, .manifestCorrupted)
+        }
+        XCTAssertEqual(try Data(contentsOf: store.manifestURL), original)
+    }
+
+    func testUnsupportedPinSchemaDoesNotOverwrite() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mypaste-manifest-schema-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = PinStore(rootURL: root)
+        let payload = """
+        {"schemaVersion":99,"pins":[]}
+        """
+        try Data(payload.utf8).write(to: store.manifestURL)
+        XCTAssertEqual(store.loadManifest(), .corrupted)
+        XCTAssertFalse(store.canOverwriteManifest)
+        XCTAssertThrowsError(try store.saveRecords([]))
+        XCTAssertEqual(String(data: try Data(contentsOf: store.manifestURL), encoding: .utf8), payload)
+    }
+
+    func testPinManifestIsolatesBadRecordsAndKeepsFile() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mypaste-manifest-partial-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = PinStore(rootURL: root)
+        let goodID = UUID()
+        let payload = """
+        {"schemaVersion":1,"pins":[
+          {"id":"\(goodID.uuidString)","fileName":"keep.png","frame":[1,2,3,4],"alpha":1,"alwaysOnTop":true,"initialDisplaySize":[3,4],"isHidden":false},
+          {"id":"not-a-uuid","fileName":"drop.png"}
+        ]}
+        """
+        let original = Data(payload.utf8)
+        try original.write(to: store.manifestURL)
+        let loaded = store.loadManifest()
+        guard case let .partial(pins) = loaded else {
+            return XCTFail("expected partial, got \(loaded)")
+        }
+        XCTAssertEqual(pins.count, 1)
+        XCTAssertEqual(pins[0].id, goodID)
+        XCTAssertEqual(pins[0].fileName, "keep.png")
+        XCTAssertFalse(store.canOverwriteManifest)
+        XCTAssertThrowsError(try store.saveRecords(pins))
+        XCTAssertEqual(try Data(contentsOf: store.manifestURL), original)
+    }
+
+    func testPinStoreSweepRemovesUnreferencedFiles() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mypaste-orphan-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = PinStore(rootURL: root)
+        let image = try makeTestImage(width: 20, height: 10)
+        let kept = try store.adopt(image: image)
+        let orphan = try store.adopt(image: image)
+        let protected = try store.adopt(image: image)
+        let removed = store.sweepOrphans(
+            referencedFileNames: [kept.lastPathComponent],
+            protectedURLs: [protected]
+        )
+        XCTAssertTrue(removed.contains(where: { $0.lastPathComponent == orphan.lastPathComponent }))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: kept.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: orphan.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: protected.path))
+    }
+
+    func testPinAdoptPrefersCloneWithoutRequiringFallbackRead() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mypaste-adopt-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = PinStore(rootURL: root)
+        let image = try makeTestImage(width: 16, height: 12)
+        let source = root.appendingPathComponent("source.png")
+        try ImageExporter.write(image, to: source, jpegQuality: 1)
+        let adopted = try store.adopt(image: image, sourceURL: source)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: adopted.path))
+        XCTAssertTrue(SpaceSavingWriter.cloneOrLink(from: source, to: root.appendingPathComponent("clone-check.png")))
     }
 
     // MARK: - Helpers

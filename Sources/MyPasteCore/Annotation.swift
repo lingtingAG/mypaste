@@ -38,7 +38,7 @@ public enum AnnotationKind: Equatable, Sendable {
     case arrow(from: CGPoint, to: CGPoint)
     case pen(points: [CGPoint])
     case marker(points: [CGPoint])
-    case text(origin: CGPoint, string: String, fontSize: CGFloat)
+    case text(origin: CGPoint, string: String, fontSize: CGFloat, wrapWidth: CGFloat?)
     case mosaic(CGRect)
     case blur(CGRect)
     case number(center: CGPoint, value: Int)
@@ -71,15 +71,79 @@ public enum TextMetrics {
         NSFont.systemFont(ofSize: max(8, size), weight: .medium)
     }
 
-    public static func textSize(_ string: String, fontSize: CGFloat) -> CGSize {
+    public static func textSize(_ string: String, fontSize: CGFloat, wrapWidth: CGFloat? = nil) -> CGSize {
         guard !string.isEmpty else { return CGSize(width: 1, height: fontSize) }
-        let attributes: [NSAttributedString.Key: Any] = [.font: font(size: fontSize)]
-        let measured = (string as NSString).size(withAttributes: attributes)
-        return CGSize(width: ceil(measured.width), height: ceil(max(measured.height, fontSize)))
+        let font = font(size: fontSize)
+        let attributes: [NSAttributedString.Key: Any] = [.font: font]
+        let lines = wrappedLines(string, fontSize: fontSize, wrapWidth: wrapWidth)
+        let step = lineHeight(for: font, fontSize: fontSize)
+        if wrapWidth == nil, lines.count == 1, !string.contains(where: \.isNewline) {
+            let measured = (string as NSString).size(withAttributes: attributes)
+            return CGSize(width: ceil(measured.width), height: ceil(max(measured.height, fontSize)))
+        }
+        var width: CGFloat = 1
+        for line in lines {
+            let measured = (line as NSString).size(withAttributes: attributes)
+            width = max(width, ceil(measured.width))
+        }
+        if let wrapWidth, wrapWidth > 0 {
+            width = min(width, ceil(wrapWidth))
+        }
+        return CGSize(width: width, height: ceil(step * CGFloat(max(1, lines.count))))
     }
 
-    public static func textRect(origin: CGPoint, string: String, fontSize: CGFloat) -> CGRect {
-        let size = textSize(string, fontSize: fontSize)
+    /// 仅在确实需要折行时返回 wrap 宽度：存在显式换行，或未折行宽度超过 layoutWidth。
+    public static func wrapWidthIfNeeded(_ string: String, fontSize: CGFloat, layoutWidth: CGFloat) -> CGFloat? {
+        guard layoutWidth > 1, !string.isEmpty else { return nil }
+        if paragraphs(in: string).count > 1 {
+            return layoutWidth
+        }
+        let unwrapped = textSize(string, fontSize: fontSize).width
+        if unwrapped > layoutWidth + 0.5 {
+            return layoutWidth
+        }
+        return nil
+    }
+
+    /// 按显式换行分段；CRLF / CR 视为一个换行，避免多出空行。
+    public static func paragraphs(in string: String) -> [String] {
+        let normalized = string
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        return normalized.components(separatedBy: "\n")
+    }
+
+    /// 与编辑器、命中、导出共用的折行结果：先按显式换行分段，再按 wrapWidth 做字词折行。
+    public static func wrappedLines(_ string: String, fontSize: CGFloat, wrapWidth: CGFloat?) -> [String] {
+        let paragraphs = paragraphs(in: string)
+        guard let wrapWidth, wrapWidth > 1 else { return paragraphs }
+        let font = font(size: fontSize)
+        var lines: [String] = []
+        for paragraph in paragraphs {
+            if paragraph.isEmpty {
+                lines.append("")
+                continue
+            }
+            let attributed = NSAttributedString(string: paragraph, attributes: [.font: font])
+            let typesetter = CTTypesetterCreateWithAttributedString(attributed)
+            var start = 0
+            let length = (paragraph as NSString).length
+            while start < length {
+                let count = max(1, CTTypesetterSuggestLineBreak(typesetter, start, Double(wrapWidth)))
+                let range = NSRange(location: start, length: min(count, length - start))
+                lines.append((paragraph as NSString).substring(with: range))
+                start += range.length
+            }
+        }
+        return lines
+    }
+
+    public static func lineHeight(for font: NSFont, fontSize: CGFloat) -> CGFloat {
+        max(fontSize, ceil(font.ascender - font.descender + max(0, font.leading)))
+    }
+
+    public static func textRect(origin: CGPoint, string: String, fontSize: CGFloat, wrapWidth: CGFloat? = nil) -> CGRect {
+        let size = textSize(string, fontSize: fontSize, wrapWidth: wrapWidth)
         return CGRect(
             x: origin.x,
             y: origin.y,
@@ -133,8 +197,8 @@ public struct Annotation: Identifiable, Equatable, Sendable {
             }
             return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
                 .insetBy(dx: -pad, dy: -pad)
-        case let .text(origin, string, fontSize):
-            return TextMetrics.textRect(origin: origin, string: string, fontSize: fontSize)
+        case let .text(origin, string, fontSize, wrapWidth):
+            return TextMetrics.textRect(origin: origin, string: string, fontSize: fontSize, wrapWidth: wrapWidth)
                 .insetBy(dx: -2, dy: -2)
         case let .mosaic(rect), let .blur(rect):
             return rect.insetBy(dx: -pad, dy: -pad)
@@ -154,8 +218,8 @@ public struct Annotation: Identifiable, Equatable, Sendable {
             return Geometry.distance(from: point, toPolyline: points) <= max(6, lineWidth / 2 + tolerance)
         case let .marker(points):
             return Geometry.distance(from: point, toPolyline: points) <= max(8, lineWidth * 2 + tolerance)
-        case let .text(origin, string, fontSize):
-            return TextMetrics.textRect(origin: origin, string: string, fontSize: fontSize)
+        case let .text(origin, string, fontSize, wrapWidth):
+            return TextMetrics.textRect(origin: origin, string: string, fontSize: fontSize, wrapWidth: wrapWidth)
                 .insetBy(dx: -tolerance, dy: -tolerance)
                 .contains(point)
         case let .number(center, _):
@@ -166,5 +230,113 @@ public struct Annotation: Identifiable, Equatable, Sendable {
 
     public static func numberRadius(lineWidth: CGFloat) -> CGFloat {
         max(11, 7 + lineWidth * 2.1)
+    }
+
+    /// 不含线宽外扩的几何包围盒，用于选中后的移动 / 缩放。
+    public var contentBounds: CGRect {
+        switch kind {
+        case let .rectangle(rect), let .ellipse(rect), let .mosaic(rect), let .blur(rect):
+            return rect
+        case let .arrow(from, to):
+            return CGRect(
+                x: min(from.x, to.x),
+                y: min(from.y, to.y),
+                width: max(abs(to.x - from.x), 1),
+                height: max(abs(to.y - from.y), 1)
+            )
+        case let .pen(points), let .marker(points):
+            guard let first = points.first else { return .zero }
+            var minX = first.x, maxX = first.x, minY = first.y, maxY = first.y
+            for point in points.dropFirst() {
+                minX = min(minX, point.x)
+                maxX = max(maxX, point.x)
+                minY = min(minY, point.y)
+                maxY = max(maxY, point.y)
+            }
+            return CGRect(x: minX, y: minY, width: max(maxX - minX, 1), height: max(maxY - minY, 1))
+        case let .text(origin, string, fontSize, wrapWidth):
+            return TextMetrics.textRect(origin: origin, string: string, fontSize: fontSize, wrapWidth: wrapWidth)
+        case let .number(center, _):
+            let radius = Annotation.numberRadius(lineWidth: lineWidth)
+            return CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
+        }
+    }
+
+    public var supportsResize: Bool {
+        switch kind {
+        case .number: return false
+        default: return true
+        }
+    }
+
+    public var isText: Bool {
+        if case .text = kind { return true }
+        return false
+    }
+
+    public func translated(by delta: CGPoint) -> Annotation {
+        mapped { CGPoint(x: $0.x + delta.x, y: $0.y + delta.y) }
+    }
+
+    public func mapped(from oldBounds: CGRect, to newBounds: CGRect) -> Annotation {
+        let sx = newBounds.width / max(oldBounds.width, 0.001)
+        let sy = newBounds.height / max(oldBounds.height, 0.001)
+        var result = mapped { point in
+            CGPoint(
+                x: newBounds.minX + (point.x - oldBounds.minX) * sx,
+                y: newBounds.minY + (point.y - oldBounds.minY) * sy
+            )
+        }
+        if case let .text(origin, string, fontSize, wrapWidth) = result.kind {
+            let scaled = TextMetrics.clampedFontSize(fontSize * sy)
+            let baseline = wrapWidth ?? TextMetrics.textSize(string, fontSize: fontSize).width
+            let layoutWidth = max(8, baseline * sx)
+            let stored = TextMetrics.wrapWidthIfNeeded(string, fontSize: scaled, layoutWidth: layoutWidth)
+            if stored == nil, wrapWidth == nil, abs(scaled - fontSize) < 0.01 {
+                return self
+            }
+            result.kind = .text(origin: origin, string: string, fontSize: scaled, wrapWidth: stored)
+        }
+        return result
+    }
+
+    public func clamped(to selectionSize: CGSize) -> Annotation {
+        let box = contentBounds
+        var delta = CGPoint.zero
+        if box.minX < 0 { delta.x = -box.minX }
+        if box.minY < 0 { delta.y = -box.minY }
+        if box.maxX + delta.x > selectionSize.width { delta.x = selectionSize.width - box.maxX }
+        if box.maxY + delta.y > selectionSize.height { delta.y = selectionSize.height - box.maxY }
+        if delta == .zero { return self }
+        return translated(by: delta)
+    }
+
+    private func mapped(_ transform: (CGPoint) -> CGPoint) -> Annotation {
+        var copy = self
+        switch kind {
+        case let .rectangle(rect):
+            copy.kind = .rectangle(Self.mapRect(rect, transform))
+        case let .ellipse(rect):
+            copy.kind = .ellipse(Self.mapRect(rect, transform))
+        case let .mosaic(rect):
+            copy.kind = .mosaic(Self.mapRect(rect, transform))
+        case let .blur(rect):
+            copy.kind = .blur(Self.mapRect(rect, transform))
+        case let .arrow(from, to):
+            copy.kind = .arrow(from: transform(from), to: transform(to))
+        case let .pen(points):
+            copy.kind = .pen(points: points.map(transform))
+        case let .marker(points):
+            copy.kind = .marker(points: points.map(transform))
+        case let .text(origin, string, fontSize, wrapWidth):
+            copy.kind = .text(origin: transform(origin), string: string, fontSize: fontSize, wrapWidth: wrapWidth)
+        case let .number(center, value):
+            copy.kind = .number(center: transform(center), value: value)
+        }
+        return copy
+    }
+
+    private static func mapRect(_ rect: CGRect, _ transform: (CGPoint) -> CGPoint) -> CGRect {
+        Geometry.normalizedRect(from: transform(rect.origin), to: transform(CGPoint(x: rect.maxX, y: rect.maxY)))
     }
 }

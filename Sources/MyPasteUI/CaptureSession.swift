@@ -51,6 +51,34 @@ public struct CaptureResult {
 /// PNG 文件签名（8 字节）
 private let pngSignature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
 
+/// 跨会话共享的导出代次：旧的后台合成不能覆盖更新一次复制 / 贴图。
+public final class ExportGeneration: @unchecked Sendable {
+    public static let shared = ExportGeneration()
+
+    private let lock = NSLock()
+    private var value: UInt64 = 0
+
+    public init() {}
+
+    @discardableResult
+    public func next() -> UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        value &+= 1
+        return value
+    }
+
+    public func isCurrent(_ token: UInt64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return token == value
+    }
+
+    /// 全屏复制、取色等同步写剪贴板也要推进代次，让在途的区域合成失效。
+    @discardableResult
+    public func claim() -> UInt64 { next() }
+}
+
 public final class CaptureSession {
     public struct Callbacks {
         public var onCopy: (CaptureResult) -> Void
@@ -95,15 +123,25 @@ public final class CaptureSession {
     private var isPresentingPanel = false
     private var isClosed = false
     private var savePanel: NSSavePanel?
+    private let exportGeneration: ExportGeneration
+    /// 测试用：后台合成前额外等待，验证旧结果会被更新的导出丢弃
+    static var testingComposeDelay: TimeInterval = 0
 
     public init(
         capturedScreens: [CapturedScreen],
         mode: CaptureInteractionMode,
-        callbacks: Callbacks
+        callbacks: Callbacks,
+        exportGeneration: ExportGeneration = .shared
     ) {
         self.capturedScreens = capturedScreens
         self.mode = mode
         self.callbacks = callbacks
+        self.exportGeneration = exportGeneration
+    }
+
+    /// 测试用：不经过 start() 也能验证多画布之间的鼠标移动事件切换
+    func addCanvasForTests(_ canvas: SelectionCanvasView) {
+        canvases.append(canvas)
     }
 
     deinit {
@@ -130,7 +168,7 @@ public final class CaptureSession {
             window.hasShadow = false
             window.isReleasedWhenClosed = false
             window.animationBehavior = .none
-            window.acceptsMouseMovedEvents = true
+            window.acceptsMouseMovedEvents = false
             window.appearance = NSAppearance(named: .darkAqua)
 
             let container = NSView(frame: NSRect(origin: .zero, size: captured.frame.size))
@@ -162,9 +200,10 @@ public final class CaptureSession {
         let mousePoint = NSEvent.mouseLocation
         let initial = canvases.first(where: { $0.captured.screen.frame.contains(mousePoint) }) ?? canvases.first
         if let initial, let window = initial.window {
+            activeCanvas = initial
+            applyMouseMovedEvents(active: initial)
             window.makeKeyAndOrderFront(nil)
             window.makeFirstResponder(initial)
-            activeCanvas = initial
             initial.updatePointerFromSystem()
         }
         NSCursor.crosshair.set()
@@ -182,21 +221,35 @@ public final class CaptureSession {
     public func activate(canvas: SelectionCanvasView) {
         guard !isClosed else { return }
         activeCanvas = canvas
+        applyMouseMovedEvents(active: canvas)
         guard let window = canvas.window else { return }
         if !window.isKeyWindow {
             window.makeKeyAndOrderFront(nil)
             // 程序化创建的覆盖窗没有 initialFirstResponder：不显式指定，键盘事件不会进入画布
             window.makeFirstResponder(canvas)
-            canvas.updatePointerFromSystem()
         }
+        // 跨屏时第一帧 mouseMoved 可能还没到，按系统指针补一次，避免光标残影或空白
+        canvas.updatePointerFromSystem()
+    }
+
+    private func applyMouseMovedEvents(active: SelectionCanvasView) {
+        for canvas in canvases {
+            canvas.window?.acceptsMouseMovedEvents = (canvas === active)
+        }
+        // 测试里画布可能尚未登记，仍要打开当前窗口
+        active.window?.acceptsMouseMovedEvents = true
+    }
+
+    public func claimClipboardWrite() {
+        exportGeneration.claim()
     }
 
     public func canvasRequestCopy(_ canvas: SelectionCanvasView) {
-        finishExport(from: canvas, then: callbacks.onCopy)
+        finishExport(from: canvas, then: callbacks.onCopy, joinsClipboardGeneration: true)
     }
 
     public func canvasRequestPin(_ canvas: SelectionCanvasView) {
-        finishExport(from: canvas, then: callbacks.onPin)
+        finishExport(from: canvas, then: callbacks.onPin, joinsClipboardGeneration: false)
     }
 
     public func canvasRequestSave(_ canvas: SelectionCanvasView) {
@@ -321,24 +374,34 @@ public final class CaptureSession {
         )
     }
 
-    private func finishExport(from canvas: SelectionCanvasView, then deliver: @escaping (CaptureResult) -> Void) {
+    private func finishExport(
+        from canvas: SelectionCanvasView,
+        then deliver: @escaping (CaptureResult) -> Void,
+        joinsClipboardGeneration: Bool
+    ) {
         guard !isClosed else { return }
         guard let export = snapshotExport(from: canvas) else {
             canvas.showToast("合成截图失败，请调整选区后重试")
             return
         }
+        let token = joinsClipboardGeneration ? exportGeneration.next() : nil
+        let generation = exportGeneration
         if export.annotations.isEmpty {
             guard let result = Self.makeResult(from: export) else {
                 canvas.showToast("合成截图失败，请调整选区后重试")
                 return
             }
             close()
+            if let token, !generation.isCurrent(token) { return }
             deliver(result)
             return
         }
         // close() 会释放画布；合成只使用上面拍下的图像和标注，回调里不能再碰 canvas
         close()
         Self.composeQueue.async {
+            if Self.testingComposeDelay > 0 {
+                Thread.sleep(forTimeInterval: Self.testingComposeDelay)
+            }
             let image = ImageComposer.compose(
                 baseImage: export.baseImage,
                 selectionRect: export.selection,
@@ -346,6 +409,8 @@ public final class CaptureSession {
                 annotations: export.annotations
             )
             DispatchQueue.main.async {
+                // 复制可被更新的剪贴板写入取消；贴图交付不走剪贴板代次
+                if let token, !generation.isCurrent(token) { return }
                 // CaptureResult 持有 NSScreen，在主线程组装
                 guard let image else {
                     AppNotice.show(

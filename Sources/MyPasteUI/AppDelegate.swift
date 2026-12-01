@@ -54,6 +54,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         }
         hotKeyFailures = reloadHotKeys()
         _ = HistoryStore.shared
+        pinBoard.restoreAll()
         if !settings.hasCompletedWelcome {
             settings.hasCompletedWelcome = true
             Task { @MainActor [weak self] in
@@ -65,6 +66,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         let queued = pendingURLs
         pendingURLs.removeAll()
         queued.forEach(performIncomingURL)
+    }
+
+    public func applicationWillTerminate(_ notification: Notification) {
+        pinBoard.persist()
     }
 
     public func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -215,6 +220,18 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
             shortcut: settings.fullScreenShortcut.displayString
         )
         addMenuItem(to: menu, title: "取色器", symbol: "eyedropper", action: #selector(openColorPicker))
+        let delayItem = NSMenuItem(title: "截图倒计时", action: nil, keyEquivalent: "")
+        let delayMenu = NSMenu()
+        for (title, seconds) in [("立即", 0), ("3 秒", 3), ("5 秒", 5)] {
+            let item = NSMenuItem(title: title, action: #selector(setCaptureDelay(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = seconds
+            item.state = settings.captureDelaySeconds == seconds ? .on : .off
+            delayMenu.addItem(item)
+        }
+        delayItem.submenu = delayMenu
+        delayItem.image = symbolImage("timer")
+        menu.addItem(delayItem)
         menu.addItem(.separator())
         addMenuItem(to: menu, title: "历史记录…", symbol: "clock.arrow.circlepath", action: #selector(showHistory))
         addMenuItem(to: menu, title: "设置…", symbol: "gearshape", action: #selector(showPreferences))
@@ -434,6 +451,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         pinBoard.showAll()
     }
 
+    @objc private func setCaptureDelay(_ sender: NSMenuItem) {
+        settings.captureDelaySeconds = sender.tag
+    }
+
     @objc private func hideAllPins() {
         pinBoard.hideAll()
     }
@@ -457,8 +478,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         )
         NSApp.orderFrontStandardAboutPanel(options: [
             .applicationName: "MyPaste",
-            .applicationVersion: "1.0.0",
-            .version: "1.0.0",
+            .applicationVersion: AppVersion.marketing,
+            .version: "Build \(AppVersion.build)",
             .credits: credits,
         ])
     }

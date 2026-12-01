@@ -9,6 +9,7 @@ final class TextEditingBox: NSView, NSTextFieldDelegate {
     private(set) var fontSize: CGFloat
     private(set) var color: RGBAColor
     private var maxTextWidth: CGFloat
+    private let textWidthCap: CGFloat
     private var dragAnchor: (mouse: CGPoint, origin: CGPoint)?
 
     var constrainOrigin: ((CGPoint, CGSize) -> CGPoint)?
@@ -32,7 +33,8 @@ final class TextEditingBox: NSView, NSTextFieldDelegate {
         self.fontSize = TextMetrics.clampedFontSize(fontSize)
         self.color = color
         let initialFieldWidth = max(60, width - TextMetrics.padding.width * 2)
-        self.maxTextWidth = max(initialFieldWidth, maxWidth - TextMetrics.padding.width * 2)
+        self.textWidthCap = max(initialFieldWidth, maxWidth - TextMetrics.padding.width * 2)
+        self.maxTextWidth = self.textWidthCap
         let bodyHeight = Self.bodyHeight(for: self.fontSize)
         self.textField = NSTextField(frame: .zero)
         super.init(frame: CGRect(
@@ -47,9 +49,10 @@ final class TextEditingBox: NSView, NSTextFieldDelegate {
         textField.isBezeled = false
         textField.drawsBackground = false
         textField.focusRingType = .none
-        textField.usesSingleLineMode = true
-        textField.cell?.wraps = false
-        textField.cell?.isScrollable = true
+        textField.usesSingleLineMode = false
+        textField.cell?.wraps = true
+        textField.cell?.isScrollable = false
+        textField.cell?.lineBreakMode = .byWordWrapping
         textField.appearance = NSAppearance(named: .aqua)
         textField.delegate = self
         textField.setAccessibilityLabel("文字输入")
@@ -57,6 +60,7 @@ final class TextEditingBox: NSView, NSTextFieldDelegate {
         addSubview(textField)
         updatePlaceholder()
         layoutContents()
+        resizeToFitText()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -98,11 +102,12 @@ final class TextEditingBox: NSView, NSTextFieldDelegate {
     }
 
     func setAvailableWidth(_ available: CGFloat) {
-        let limit = max(60, available - TextMetrics.padding.width * 2)
+        let limit = min(textWidthCap, max(60, available - TextMetrics.padding.width * 2))
         maxTextWidth = limit
         if fieldWidth > limit {
             setFieldWidth(limit)
         }
+        resizeToFitText()
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -241,12 +246,20 @@ final class TextEditingBox: NSView, NSTextFieldDelegate {
         TextMetrics.textRect(origin: .zero, string: "Ag", fontSize: fontSize).height
     }
 
+    var layoutWidth: CGFloat { fieldWidth }
+
+    private func fittedBodyHeight(for text: String) -> CGFloat {
+        let sample = text.isEmpty ? "Ag" : text
+        return max(Self.bodyHeight(for: fontSize), TextMetrics.textRect(origin: .zero, string: sample, fontSize: fontSize, wrapWidth: fieldWidth).height)
+    }
+
     private var fieldWidth: CGFloat {
         max(60, bounds.width - TextMetrics.padding.width * 2)
     }
 
     private func layoutContents() {
-        let height = max(16, bodyHeight - TextMetrics.padding.height * 2 + 2)
+        let fitted = fittedBodyHeight(for: textField.stringValue)
+        let height = max(16, fitted - TextMetrics.padding.height * 2 + 2)
         textField.frame = CGRect(
             x: TextMetrics.padding.width,
             y: Self.headerHeight + TextMetrics.padding.height - 1,
@@ -258,11 +271,17 @@ final class TextEditingBox: NSView, NSTextFieldDelegate {
 
     private func resizeToFitText() {
         let sample = textField.stringValue.isEmpty ? "输入文字" : textField.stringValue
-        let measured = TextMetrics.textSize(sample, fontSize: fontSize)
-        let desired = max(Self.minimumFieldWidth, measured.width + 18)
+        let unwrapped = TextMetrics.textSize(sample, fontSize: fontSize)
+        let desired = max(Self.minimumFieldWidth, unwrapped.width + 18)
         let target = min(maxTextWidth, max(fieldWidth, desired))
         if abs(target - fieldWidth) > 0.5 {
             setFieldWidth(target)
+        }
+        let newHeight = Self.headerHeight + fittedBodyHeight(for: sample)
+        if abs(newHeight - frame.height) > 0.5 {
+            frame.size.height = newHeight
+            layoutContents()
+            onOriginChanged?()
         }
     }
 
@@ -274,8 +293,12 @@ final class TextEditingBox: NSView, NSTextFieldDelegate {
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
         if commandSelector == #selector(NSResponder.insertNewline(_:)) {
-            onCommit?()
-            return true
+            // Enter 换行；⌘Enter 提交（点选区外仍会提交）
+            if NSApp.currentEvent?.modifierFlags.contains(.command) == true {
+                onCommit?()
+                return true
+            }
+            return false
         }
         if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
             onCancel?()

@@ -25,7 +25,7 @@ public enum DebugSnapshots {
             Annotation(kind: .number(center: CGPoint(x: 46, y: 34), value: 1), color: .red, lineWidth: 4),
             Annotation(kind: .rectangle(CGRect(x: 78, y: 64, width: 304, height: 74)), color: .red, lineWidth: 4),
             Annotation(kind: .arrow(from: CGPoint(x: 398, y: 112), to: CGPoint(x: 478, y: 176)), color: .orange, lineWidth: 5),
-            Annotation(kind: .text(origin: CGPoint(x: 492, y: 158), string: "这里需要补一个临时变量", fontSize: 18), color: .red, lineWidth: 4),
+            Annotation(kind: .text(origin: CGPoint(x: 492, y: 158), string: "这里需要补一个临时变量", fontSize: 18, wrapWidth: nil), color: .red, lineWidth: 4),
             Annotation(kind: .mosaic(CGRect(x: 52, y: 196, width: 250, height: 66)), color: .red, lineWidth: 5),
             Annotation(kind: .blur(CGRect(x: 322, y: 196, width: 222, height: 66)), color: .red, lineWidth: 5),
             Annotation(kind: .marker(points: [

@@ -140,8 +140,8 @@ public enum AnnotationRenderer {
                 in: context
             )
 
-        case let .text(origin, string, fontSize):
-            drawText(string, origin: origin, fontSize: fontSize, color: color, in: context)
+        case let .text(origin, string, fontSize, wrapWidth):
+            drawText(string, origin: origin, fontSize: fontSize, color: color, wrapWidth: wrapWidth, in: context)
 
         case let .mosaic(rect):
             drawMosaic(rect, lineWidth: annotation.lineWidth, source: source, effectCache: effectCache, in: context)
@@ -238,17 +238,22 @@ public enum AnnotationRenderer {
         context.fillPath()
     }
 
-    private static func drawText(_ string: String, origin: CGPoint, fontSize: CGFloat, color: RGBAColor, in context: CGContext) {
+    private static func drawText(_ string: String, origin: CGPoint, fontSize: CGFloat, color: RGBAColor, wrapWidth: CGFloat?, in context: CGContext) {
         guard !string.isEmpty else { return }
-        let rect = TextMetrics.textRect(origin: origin, string: string, fontSize: fontSize)
+        let rect = TextMetrics.textRect(origin: origin, string: string, fontSize: fontSize, wrapWidth: wrapWidth)
         let font = TextMetrics.font(size: fontSize)
         let attributes: [NSAttributedString.Key: Any] = [
             .font: font,
             .foregroundColor: color.nsColor,
         ]
-        let line = CTLineCreateWithAttributedString(NSAttributedString(string: string, attributes: attributes))
-        let baseline = rect.minY + TextMetrics.padding.height + font.ascender
-        drawTextLine(line, x: rect.minX + TextMetrics.padding.width, baselineY: baseline, in: context)
+        let lines = TextMetrics.wrappedLines(string, fontSize: fontSize, wrapWidth: wrapWidth)
+        let step = TextMetrics.lineHeight(for: font, fontSize: fontSize)
+        var baseline = rect.minY + TextMetrics.padding.height + font.ascender
+        for line in lines {
+            let ctLine = CTLineCreateWithAttributedString(NSAttributedString(string: line, attributes: attributes))
+            drawTextLine(ctLine, x: rect.minX + TextMetrics.padding.width, baselineY: baseline, in: context)
+            baseline += step
+        }
     }
 
     private static func drawNumber(_ value: Int, center: CGPoint, lineWidth: CGFloat, color: RGBAColor, in context: CGContext) {
