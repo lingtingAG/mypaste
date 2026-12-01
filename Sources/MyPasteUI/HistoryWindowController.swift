@@ -570,7 +570,8 @@ public final class HistoryWindowController: NSObject, NSWindowDelegate {
                 image: image,
                 at: nil,
                 screen: screen,
-                scale: max(1, screen.backingScaleFactor)
+                scale: max(1, screen.backingScaleFactor),
+                originalFileURL: entry.url
             )
         }
     }

@@ -192,28 +192,16 @@ public final class CaptureSession {
     }
 
     public func canvasRequestCopy(_ canvas: SelectionCanvasView) {
-        guard !isClosed else { return }
-        guard let result = composeResult(from: canvas) else {
-            canvas.showToast("合成截图失败，请调整选区后重试")
-            return
-        }
-        close()
-        callbacks.onCopy(result)
+        finishExport(from: canvas, then: callbacks.onCopy)
     }
 
     public func canvasRequestPin(_ canvas: SelectionCanvasView) {
-        guard !isClosed else { return }
-        guard let result = composeResult(from: canvas) else {
-            canvas.showToast("合成截图失败，请调整选区后重试")
-            return
-        }
-        close()
-        callbacks.onPin(result)
+        finishExport(from: canvas, then: callbacks.onPin)
     }
 
     public func canvasRequestSave(_ canvas: SelectionCanvasView) {
         guard !isClosed, !isPresentingPanel, let window = canvas.window else { return }
-        guard let result = composeResult(from: canvas) else {
+        guard let export = snapshotExport(from: canvas) else {
             canvas.showToast("合成截图失败，请调整选区后重试")
             return
         }
@@ -246,27 +234,38 @@ public final class CaptureSession {
                 return
             }
             if response == .OK, let url = panel.url {
-                // 先结束会话再写盘：写盘期间保持可交互会让取消/继续编辑静默覆盖保存结果；
-                // 成败都必须回调宿主，否则会话对象会滞留在控制器里导致后续截图失效
-                let image = result.image
+                // 先结束会话再合成/写盘：面板只需要选区快照，不必先在主线程合成整图
                 let callbacks = self.callbacks
+                let jpegQuality = AppSettings.shared.jpegQuality
                 self.close()
-                DispatchQueue.global(qos: .userInitiated).async {
-                    let failure: Error?
-                    var saved = result
+                Self.composeQueue.async {
+                    guard let image = ImageComposer.compose(
+                        baseImage: export.baseImage,
+                        selectionRect: export.selection,
+                        screenScale: export.scale,
+                        annotations: export.annotations
+                    ) else {
+                        DispatchQueue.main.async {
+                            callbacks.onSaveFailed(ImageExporter.ExportError.composeFailed)
+                        }
+                        return
+                    }
                     do {
                         // write 返回已编码数据：历史库复用同一份 PNG，不再二次编码整图
-                        let data = try ImageExporter.write(image, to: url, jpegQuality: AppSettings.shared.jpegQuality)
-                        saved.encoded = EncodedCapture(data: data, fileExtension: url.pathExtension)
-                        failure = nil
-                    } catch {
-                        failure = error
-                    }
-                    DispatchQueue.main.async {
-                        if let failure {
-                            callbacks.onSaveFailed(failure)
-                        } else {
+                        let data = try ImageExporter.write(image, to: url, jpegQuality: jpegQuality)
+                        DispatchQueue.main.async {
+                            var saved = CaptureResult(
+                                image: image,
+                                screen: export.screen,
+                                screenRect: export.screenRect,
+                                scale: export.scale
+                            )
+                            saved.encoded = EncodedCapture(data: data, fileExtension: url.pathExtension)
                             callbacks.onSaved(saved, url)
+                        }
+                    } catch {
+                        DispatchQueue.main.async {
+                            callbacks.onSaveFailed(error)
                         }
                     }
                 }
@@ -290,15 +289,21 @@ public final class CaptureSession {
         callbacks.onCancel()
     }
 
-    private func composeResult(from canvas: SelectionCanvasView) -> CaptureResult? {
-        guard let prepared = canvas.prepareForExport() else { return nil }
-        guard let image = ImageComposer.compose(
-            baseImage: canvas.captured.image,
-            selectionRect: prepared.selection,
-            screenScale: canvas.captured.scale,
-            annotations: prepared.annotations
-        ) else { return nil }
+    /// 有标注的合成会分配整张选区位图，放到串行后台队列，避免挡住覆盖窗关闭；
+    /// 同时不与预览共用调用线程，降低和主线程 CIContext 抢用的窗口。
+    private static let composeQueue = DispatchQueue(label: "com.mypaste.compose", qos: .userInitiated)
 
+    private struct ExportSnapshot {
+        let baseImage: CGImage
+        let selection: CGRect
+        let annotations: [Annotation]
+        let screen: NSScreen
+        let screenRect: CGRect
+        let scale: CGFloat
+    }
+
+    private func snapshotExport(from canvas: SelectionCanvasView) -> ExportSnapshot? {
+        guard let prepared = canvas.prepareForExport() else { return nil }
         let screen = canvas.captured.screen
         let cocoaRect = CGRect(
             x: screen.frame.minX + prepared.selection.minX,
@@ -306,11 +311,73 @@ public final class CaptureSession {
             width: prepared.selection.width,
             height: prepared.selection.height
         )
-        return CaptureResult(
-            image: image,
+        return ExportSnapshot(
+            baseImage: canvas.captured.image,
+            selection: prepared.selection,
+            annotations: prepared.annotations,
             screen: screen,
             screenRect: cocoaRect,
             scale: canvas.captured.scale
+        )
+    }
+
+    private func finishExport(from canvas: SelectionCanvasView, then deliver: @escaping (CaptureResult) -> Void) {
+        guard !isClosed else { return }
+        guard let export = snapshotExport(from: canvas) else {
+            canvas.showToast("合成截图失败，请调整选区后重试")
+            return
+        }
+        if export.annotations.isEmpty {
+            guard let result = Self.makeResult(from: export) else {
+                canvas.showToast("合成截图失败，请调整选区后重试")
+                return
+            }
+            close()
+            deliver(result)
+            return
+        }
+        // close() 会释放画布；合成只使用上面拍下的图像和标注，回调里不能再碰 canvas
+        close()
+        Self.composeQueue.async {
+            let image = ImageComposer.compose(
+                baseImage: export.baseImage,
+                selectionRect: export.selection,
+                screenScale: export.scale,
+                annotations: export.annotations
+            )
+            DispatchQueue.main.async {
+                // CaptureResult 持有 NSScreen，在主线程组装
+                guard let image else {
+                    AppNotice.show(
+                        title: "合成截图失败",
+                        detail: "请重新截图后再试。",
+                        duration: 2.5,
+                        dedupe: false
+                    )
+                    return
+                }
+                deliver(CaptureResult(
+                    image: image,
+                    screen: export.screen,
+                    screenRect: export.screenRect,
+                    scale: export.scale
+                ))
+            }
+        }
+    }
+
+    private static func makeResult(from export: ExportSnapshot) -> CaptureResult? {
+        guard let image = ImageComposer.compose(
+            baseImage: export.baseImage,
+            selectionRect: export.selection,
+            screenScale: export.scale,
+            annotations: export.annotations
+        ) else { return nil }
+        return CaptureResult(
+            image: image,
+            screen: export.screen,
+            screenRect: export.screenRect,
+            scale: export.scale
         )
     }
 

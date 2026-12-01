@@ -25,12 +25,14 @@ public enum ImageExporter {
         case encodingFailed
         case unsupportedType
         case decodeFailed
+        case composeFailed
 
         public var errorDescription: String? {
             switch self {
             case .encodingFailed: return "图片编码失败"
             case .unsupportedType: return "不支持的图片格式"
             case .decodeFailed: return "图片读取失败"
+            case .composeFailed: return "合成截图失败"
             }
         }
     }

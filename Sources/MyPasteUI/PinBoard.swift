@@ -24,7 +24,8 @@ public final class PinBoard {
         screen: NSScreen,
         scale: CGFloat,
         originalText: String? = nil,
-        preferredSize: CGSize? = nil
+        preferredSize: CGSize? = nil,
+        originalFileURL: URL? = nil
     ) -> PinWindowController {
         var size: CGSize
         if let preferredSize {
@@ -73,11 +74,16 @@ public final class PinBoard {
         }
 
         let frame = CGRect(origin: origin, size: size)
-        let controller = PinWindowController(image: image, frame: frame, originalText: originalText)
+        let controller = PinWindowController(
+            image: image,
+            frame: frame,
+            originalText: originalText,
+            originalFileURL: originalFileURL
+        )
         controller.onCloseRequested = { [weak self] pin in
             self?.pins.removeAll { $0 === pin }
         }
-        // 每张 pin 都持有全分辨率 CGImage，超过上限先淘汰最早的一张
+        // 超过上限先淘汰最早的一张，避免贴图数量无上限堆积
         let limit = AppSettings.shared.pinLimit
         if pins.count >= limit, let oldest = pins.first {
             oldest.closePin()

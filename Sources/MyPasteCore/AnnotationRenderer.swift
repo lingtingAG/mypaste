@@ -72,6 +72,8 @@ public final class AnnotationEffectCache {
 
 public enum AnnotationRenderer {
     private static let ciContext = CIContext()
+    // 预览在主线程、导出合成在后台队列，不能并行用同一个 CIContext
+    private static let ciContextLock = NSLock()
 
     /// Draws annotations into a context whose current coordinate system is top-left
     /// origin, y-down, and measured in points. The caller is responsible for the
@@ -404,9 +406,12 @@ public enum AnnotationRenderer {
         let radius = max(4, lineWidth * 2 * scale)
         guard let output = ciImage
             .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius])
-            .cropped(to: CGRect(x: 0, y: 0, width: crop.width, height: crop.height)) as CIImage?,
-            let blurred = ciContext.createCGImage(output, from: CGRect(x: 0, y: 0, width: crop.width, height: crop.height))
+            .cropped(to: CGRect(x: 0, y: 0, width: crop.width, height: crop.height)) as CIImage?
         else { return nil }
+        ciContextLock.lock()
+        let blurred = ciContext.createCGImage(output, from: CGRect(x: 0, y: 0, width: crop.width, height: crop.height))
+        ciContextLock.unlock()
+        guard let blurred else { return nil }
 
         let clippedLocal = Geometry.pointRect(for: clipped, scale: scale)
             .offsetBy(dx: -source.originInImage.x / scale, dy: -source.originInImage.y / scale)

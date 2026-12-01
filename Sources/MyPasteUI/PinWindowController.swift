@@ -24,7 +24,7 @@ private final class PinWindow: NSPanel {
 
 // internal：回归测试需要读取右键菜单项（隐藏 / 删除 的区分）
 final class PinContentView: NSView {
-    var image: CGImage
+    let backing: PinImageBacking
     var originalText: String?
     var onClose: (() -> Void)?
     var onHide: (() -> Void)?
@@ -43,8 +43,8 @@ final class PinContentView: NSView {
     private let handleSize: CGFloat = 7
     private let handleHitSlop: CGFloat = 9
 
-    init(image: CGImage, originalText: String?) {
-        self.image = image
+    init(backing: PinImageBacking, originalText: String?) {
+        self.backing = backing
         self.originalText = originalText
         super.init(frame: .zero)
         wantsLayer = true
@@ -79,7 +79,9 @@ final class PinContentView: NSView {
         context.saveGState()
         path.addClip()
         context.interpolationQuality = isInteractivelyResizing ? .none : .high
-        AnnotationRenderer.drawImageTopLeft(image, in: bounds, in: context)
+        if let display = backing.currentDisplayImage {
+            AnnotationRenderer.drawImageTopLeft(display, in: bounds, in: context)
+        }
         context.restoreGState()
 
         NSColor.white.withAlphaComponent(isHovering ? 0.55 : 0.22).setStroke()
@@ -141,7 +143,23 @@ final class PinContentView: NSView {
         highQualityRedraw = nil
         isInteractivelyResizing = false
         layerContentsRedrawPolicy = .duringViewResize
-        needsDisplay = true
+        rebuildDisplayForCurrentWindow()
+    }
+
+    fileprivate func rebuildDisplayForCurrentWindow() {
+        let scale = window?.backingScaleFactor ?? 2
+        backing.rebuildDisplay(pointSize: bounds.size, backingScale: scale) { [weak self] in
+            self?.needsDisplay = true
+        }
+    }
+
+    fileprivate func releaseDisplayPixels() {
+        backing.releaseDisplay()
+    }
+
+    private func applySettledFrame(_ frame: CGRect) {
+        window?.setFrame(frame, display: false)
+        rebuildDisplayForCurrentWindow()
     }
 
     override func mouseEntered(with event: NSEvent) {
@@ -378,7 +396,7 @@ final class PinContentView: NSView {
         menu.addItem(.separator())
 
         let info = NSMenuItem(
-            title: "\(image.width) × \(image.height) px",
+            title: "\(backing.originalPixelWidth) × \(backing.originalPixelHeight) px",
             action: nil,
             keyEquivalent: ""
         )
@@ -420,17 +438,27 @@ final class PinContentView: NSView {
         if let originalText {
             PasteboardWriter.writeText(originalText)
             flash("已复制文本")
-        } else {
-            PasteboardWriter.writeImage(image)
-            flash("已复制图片")
+            playSound()
+            return
         }
-        playSound()
+        copyOriginalImage()
     }
 
     @objc private func copyImageOnly() {
-        PasteboardWriter.writeImage(image)
-        flash("已复制图片")
-        playSound()
+        copyOriginalImage()
+    }
+
+    private func copyOriginalImage() {
+        backing.withOriginalImage { [weak self] image in
+            guard let self else { return }
+            guard let image else {
+                self.flash("复制失败")
+                return
+            }
+            PasteboardWriter.writeImage(image)
+            self.flash("已复制图片")
+            self.playSound()
+        }
     }
 
     @objc func saveImage() {
@@ -456,21 +484,27 @@ final class PinContentView: NSView {
                 return
             }
             if response == .OK, let url = panel.url {
-                // 编码与写盘放后台，避免大图在保存面板回调里阻塞主线程
-                let image = self.image
-                DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                    var failure: Error?
-                    do {
-                        try ImageExporter.write(image, to: url, jpegQuality: AppSettings.shared.jpegQuality)
-                    } catch {
-                        failure = error
+                // 先取原图（可能要从历史文件解码），再在后台编码写盘
+                self.backing.withOriginalImage { [weak self] image in
+                    guard let self else { return }
+                    guard let image else {
+                        Self.presentSaveError(ImageExporter.ExportError.decodeFailed, window: window)
+                        return
                     }
-                    DispatchQueue.main.async {
-                        if let failure {
-                            Self.presentSaveError(failure, window: window)
-                        } else {
-                            self?.flash("已保存")
-                            self?.playSound()
+                    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                        var failure: Error?
+                        do {
+                            try ImageExporter.write(image, to: url, jpegQuality: AppSettings.shared.jpegQuality)
+                        } catch {
+                            failure = error
+                        }
+                        DispatchQueue.main.async {
+                            if let failure {
+                                Self.presentSaveError(failure, window: window)
+                            } else {
+                                self?.flash("已保存")
+                                self?.playSound()
+                            }
                         }
                     }
                 }
@@ -499,7 +533,7 @@ final class PinContentView: NSView {
         guard let window else { return }
         guard let controller else { return }
         let size = controller.initialDisplaySize
-        window.setFrame(CGRect(origin: window.frame.origin, size: size), display: true)
+        applySettledFrame(CGRect(origin: window.frame.origin, size: size))
     }
 
     @objc private func zoomPercent(_ sender: NSMenuItem) {
@@ -510,7 +544,7 @@ final class PinContentView: NSView {
         let size = CGSize(width: initial.width * factor, height: initial.height * factor)
         var frame = CGRect(origin: window.frame.origin, size: size)
         frame.origin.y = window.frame.maxY - size.height
-        window.setFrame(frame, display: true)
+        applySettledFrame(frame)
     }
 
     @objc private func fitToScreen() {
@@ -528,7 +562,7 @@ final class PinContentView: NSView {
             x: available.midX - width / 2,
             y: available.midY - height / 2
         )
-        window.setFrame(CGRect(x: origin.x, y: origin.y, width: width, height: height), display: true)
+        applySettledFrame(CGRect(x: origin.x, y: origin.y, width: width, height: height))
     }
 
     @objc private func setOpacity(_ sender: NSMenuItem) {
@@ -580,24 +614,34 @@ final class PinContentView: NSView {
 }
 
 public final class PinWindowController: NSWindowController, NSWindowDelegate {
-    public private(set) var image: CGImage
     public let initialDisplaySize: CGSize
     public let originalText: String?
     /// 调试 / 测试用：连续缩放期间不做高质量整图重绘
     var isInteractivelyResizing: Bool { content.isInteractivelyResizing }
+    var retainedOriginalPixelCount: Int { content.backing.retainedOriginalPixelCount }
+    var displayPixelCount: Int { content.backing.displayPixelCount }
+    var originalPixelCount: Int { content.backing.originalPixelWidth * content.backing.originalPixelHeight }
 
     /// 调试 / 测试用：走与滚轮 / 拖拽缩放相同的帧更新路径
     func resizeInteractively(to frame: CGRect) {
         content.setInteractiveFrame(frame)
     }
+
+    func attachOriginalFile(_ url: URL) {
+        content.backing.attachOriginalFile(url)
+    }
+
+    func withOriginalImage(_ body: @escaping (CGImage?) -> Void) {
+        content.backing.withOriginalImage(body)
+    }
+
     var onCloseRequested: ((PinWindowController) -> Void)?
     var onHideRequested: ((PinWindowController) -> Void)?
     private var didRequestClose = false
 
     private let content: PinContentView
 
-    init(image: CGImage, frame: CGRect, originalText: String?) {
-        self.image = image
+    init(image: CGImage, frame: CGRect, originalText: String?, originalFileURL: URL? = nil) {
         self.initialDisplaySize = frame.size
         self.originalText = originalText
         let panel = PinWindow(
@@ -606,7 +650,13 @@ public final class PinWindowController: NSWindowController, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
-        let view = PinContentView(image: image, originalText: originalText)
+        let backing = PinImageBacking(
+            image: image,
+            pointSize: frame.size,
+            backingScale: panel.backingScaleFactor,
+            originalFileURL: originalFileURL
+        )
+        let view = PinContentView(backing: backing, originalText: originalText)
         view.frame = CGRect(origin: .zero, size: frame.size)
         view.autoresizingMask = [.width, .height]
         self.content = view
@@ -628,9 +678,9 @@ public final class PinWindowController: NSWindowController, NSWindowDelegate {
         view.onClose = { [weak self] in
             self?.closePin()
         }
-        view.onHide = { [weak self, weak panel] in
+        view.onHide = { [weak self] in
             guard let self else { return }
-            panel?.orderOut(nil)
+            self.orderOut()
             self.onHideRequested?(self)
         }
     }
@@ -642,10 +692,12 @@ public final class PinWindowController: NSWindowController, NSWindowDelegate {
     }
 
     public func showWindowIfHidden() {
+        content.rebuildDisplayForCurrentWindow()
         window?.orderFrontRegardless()
     }
 
     public func orderOut() {
+        content.releaseDisplayPixels()
         window?.orderOut(nil)
     }
 

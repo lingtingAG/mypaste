@@ -154,13 +154,16 @@ public final class CaptureController {
                 },
                 onPin: { [weak self] result in
                     guard let self else { return }
-                    self.pinBoard?.present(
+                    let pin = self.pinBoard?.present(
                         image: result.image,
                         at: result.screenRect,
                         screen: result.screen,
                         scale: result.scale
                     )
-                    self.archive(result, autoSave: true)
+                    self.archive(result, autoSave: true) { [weak pin] entry in
+                        guard let url = entry?.url else { return }
+                        pin?.attachOriginalFile(url)
+                    }
                     self.playSound()
                     AppNotice.show(title: "已贴图", duration: 1.8, dedupe: false)
                 },
@@ -236,7 +239,11 @@ public final class CaptureController {
         alert.runModal()
     }
 
-    private func archive(_ result: CaptureResult, autoSave: Bool) {
+    private func archive(
+        _ result: CaptureResult,
+        autoSave: Bool,
+        onRecorded: ((HistoryEntry?) -> Void)? = nil
+    ) {
         // @MainActor 属性不能从后台队列读取，先取成局部引用再传入闭包
         let settings = environment.settings
         let historyStore = environment.historyStore
@@ -271,6 +278,7 @@ public final class CaptureController {
                 image,
                 pngData: png,
                 completion: { entry in
+                    onRecorded?(entry)
                     guard reuseHistoryFile else { return }
                     // completion 在主线程，文件操作必须再派回后台；
                     // 历史写入失败时 entry == nil，copy 会退回普通写，自动保存不受牵连
