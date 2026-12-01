@@ -537,7 +537,142 @@ final class CanvasInteractionTests: XCTestCase {
         XCTAssertEqual(layer.width, 151)
     }
 
+    // MARK: - Enter 确认复制与选区外点击保护
+
+    func testReturnAndKeypadEnterCopyAndFinishWhenSelectionExists() {
+        drag(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 400, y: 300))
+        var copied: [CGSize] = []
+        // canvas.session 是弱引用，测试期间必须留住会话
+        withExtendedLifetime(attachSession(onCopy: { copied.append(CGSize(width: $0.image.width, height: $0.image.height)) })) {
+            sendKey(keyCode: 36)
+            XCTAssertEqual(copied.count, 1, "Return 应复制并结束截图")
+            XCTAssertGreaterThan(copied[0].width, 0)
+        }
+
+        drag(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 400, y: 300))
+        var keypadCopied = 0
+        withExtendedLifetime(attachSession(onCopy: { _ in keypadCopied += 1 })) {
+            sendKey(keyCode: 76)
+            XCTAssertEqual(keypadCopied, 1, "小键盘 Enter 应复制并结束截图")
+        }
+    }
+
+    func testEnterInColorPickerSamplesColorInsteadOfCopying() {
+        let picker = SelectionCanvasView(captured: captured, mode: .colorPicker)
+        picker.frame = canvas.frame
+        window.contentView = picker
+        canvas = picker
+
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        picker.colorPasteboard = pasteboard
+        picker.configureForSnapshot(
+            selection: nil,
+            annotations: [],
+            tool: .move,
+            color: .red,
+            lineWidth: 4,
+            filled: false,
+            cursor: CGPoint(x: 200, y: 200),
+            withToolbar: false
+        )
+
+        var copied = 0
+        var picked: [String] = []
+        // canvas.session 是弱引用，测试期间必须留住会话
+        withExtendedLifetime(attachSession(
+            onCopy: { _ in copied += 1 },
+            onColorPicked: { picked.append($0) }
+        )) {
+            sendKey(keyCode: 36)
+            XCTAssertEqual(copied, 0, "取色器里 Enter 不得结束截图或复制图像")
+            XCTAssertEqual(picker.currentToastText?.hasPrefix("已复制颜色"), true)
+            XCTAssertNotNil(pasteboard.string(forType: .string))
+
+            let expectation = expectation(description: "color picked callback")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                XCTAssertEqual(picked.count, 1, "取色器 Enter 应采样并回调已选颜色")
+                expectation.fulfill()
+            }
+            waitForExpectations(timeout: 1)
+        }
+    }
+
+    func testEnterDuringTextEditingDoesNotConfirmCopy() throws {
+        drag(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 400, y: 300))
+        press("t", keyCode: 17, modifiers: .command)
+        click(at: CGPoint(x: 200, y: 200))
+        let box = try XCTUnwrap(canvas.textEditingBox)
+        box.textField.stringValue = "Still editing"
+
+        var copied = 0
+        withExtendedLifetime(attachSession(onCopy: { _ in copied += 1 })) {
+            sendKey(keyCode: 36)
+            sendKey(keyCode: 76)
+            XCTAssertEqual(copied, 0, "文字输入中 Enter 不得复制并结束截图")
+            XCTAssertNotNil(canvas.textEditingBox, "直接派发到画布的 Enter 不应结束文字输入")
+            XCTAssertTrue(canvas.annotations.isEmpty)
+        }
+    }
+
+    func testClickOutsideSelectionDoesNotClearAnnotationsOrUndo() throws {
+        drag(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 400, y: 300))
+        press("r", keyCode: 15, modifiers: .command)
+        drag(from: CGPoint(x: 150, y: 150), to: CGPoint(x: 300, y: 250))
+        XCTAssertEqual(canvas.annotations.count, 1)
+        XCTAssertGreaterThan(canvas.undoStackCount, 0)
+        let selection = try XCTUnwrap(canvas.selection)
+
+        // 已有标注：选区外点击必须忽略，不能静默丢掉工作
+        click(at: CGPoint(x: 500, y: 450))
+        XCTAssertEqual(canvas.annotations.count, 1, "点选区外不得丢掉标注")
+        XCTAssertGreaterThan(canvas.undoStackCount, 0, "点选区外不得清空撤销栈")
+        XCTAssertEqual(canvas.selection, selection)
+        XCTAssertEqual(canvas.currentToastText, SelectionCanvasView.cannotChangeSelectionMessage)
+
+        // 撤销后标注为空，但重做栈仍在，同样不得靠点选区外丢掉
+        canvas.undo(nil)
+        XCTAssertTrue(canvas.annotations.isEmpty)
+        XCTAssertGreaterThan(canvas.redoStackCount, 0)
+        click(at: CGPoint(x: 500, y: 450))
+        XCTAssertGreaterThan(canvas.redoStackCount, 0, "点选区外不得丢掉重做栈")
+        XCTAssertEqual(canvas.selection, selection)
+        canvas.redo(nil)
+        XCTAssertEqual(canvas.annotations.count, 1)
+    }
+
+    func testClickOutsideEmptySelectionCanReselect() throws {
+        drag(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 400, y: 300))
+        XCTAssertTrue(canvas.annotations.isEmpty)
+        XCTAssertEqual(canvas.undoStackCount, 0)
+        drag(from: CGPoint(x: 500, y: 450), to: CGPoint(x: 700, y: 550))
+        XCTAssertEqual(try XCTUnwrap(canvas.selection), CGRect(x: 500, y: 450, width: 200, height: 100))
+        XCTAssertTrue(canvas.annotations.isEmpty)
+    }
+
     // MARK: - Event helpers
+
+    @discardableResult
+    private func attachSession(
+        onCopy: @escaping (CaptureResult) -> Void = { _ in },
+        onColorPicked: @escaping (String) -> Void = { _ in }
+    ) -> CaptureSession {
+        let session = CaptureSession(
+            capturedScreens: [],
+            mode: canvas.mode,
+            callbacks: CaptureSession.Callbacks(
+                onCopy: onCopy,
+                onPin: { _ in },
+                onSaved: { _, _ in },
+                onSaveFailed: { _ in },
+                onCancel: {},
+                onColorPicked: onColorPicked,
+                onClosed: {}
+            )
+        )
+        canvas.session = session
+        return session
+    }
 
     private func drag(from: CGPoint, to: CGPoint) {
         sendMouse(.leftMouseDown, at: from, clickCount: 1)

@@ -360,7 +360,8 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         for row in rows {
             text += "  " + row.map { $0.padding(toLength: 12, withPad: " ", startingAt: 0) }.joined() + "\n"
         }
-        text += "  Esc 取消    Delete 删除选中文字（无选中文字时撤销上一步）\n"
+        text += "  Enter 复制并完成（文字输入中提交文字）    Esc 取消\n"
+        text += "  Delete 删除选中文字（无选中文字时撤销上一步）\n"
         text += "\n贴图窗口\n"
         text += "  ⌘C 复制    ⌘S 保存    Delete 删除贴图    ⌘W 删除贴图    Esc 隐藏贴图"
         return text
@@ -383,7 +384,7 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
     private static let usageNotes = """
     贴图右键菜单里的「隐藏贴图」只是把贴图收起来，之后可从菜单栏「显示全部贴图」恢复；\
     「删除贴图」会彻底移除这张贴图，不可恢复。取色器模式下单击屏幕即可复制颜色，Esc 退出。\
-    选区一旦建立就不能再改（⌘A 只在未选区时选满整屏），要换区域请按 Esc 重新截图。
+    已有标注时不能再改选区（⌘A 或点击选区外都会提示），要换区域请按 Esc 重新截图；尚无标注时可重新拖选。
     """
 
     private func displayPath(_ url: URL) -> String {

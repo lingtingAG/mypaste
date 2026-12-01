@@ -57,6 +57,8 @@ public final class BaseImageView: NSView {
 
 public final class SelectionCanvasView: NSView, EditorToolbarDelegate {
     weak var session: CaptureSession?
+    /// 取色写入目标；测试可换成命名剪贴板，避免污染系统剪贴板
+    var colorPasteboard: NSPasteboard = .general
 
     let captured: CapturedScreen
     let mode: CaptureInteractionMode
@@ -262,6 +264,11 @@ public final class SelectionCanvasView: NSView, EditorToolbarDelegate {
         }
 
         guard currentSelection.contains(point) else {
+            // 已有标注或撤销/重做记录时，不能靠点选区外静默丢掉工作；换选区请按 Esc 重来
+            if !annotations.isEmpty || !undoStack.isEmpty || !redoStack.isEmpty {
+                showToast(Self.cannotChangeSelectionMessage)
+                return
+            }
             resetSelection()
             pendingWindowSelection = nil
             dragState = .creating(start: point)
@@ -478,7 +485,7 @@ public final class SelectionCanvasView: NSView, EditorToolbarDelegate {
             return
         }
         if mode == .colorPicker {
-            if event.keyCode == 36 || event.keyCode == 76 {
+            if isReturnOrEnter(event) {
                 if let pointer = pointerLocation() { pickColor(at: pointer) }
             }
             return
@@ -488,6 +495,14 @@ public final class SelectionCanvasView: NSView, EditorToolbarDelegate {
         if event.modifierFlags.contains(.command) {
             if handleCommandShortcut(event) { return }
             super.keyDown(with: event)
+            return
+        }
+
+        // 即使不复制也要吃掉按键，避免 Enter 落到微调 / 撤销等后续处理
+        if isReturnOrEnter(event) {
+            if textEditingBox == nil, selection != nil {
+                session?.canvasRequestCopy(self)
+            }
             return
         }
 
@@ -521,6 +536,12 @@ public final class SelectionCanvasView: NSView, EditorToolbarDelegate {
             return
         }
         super.keyDown(with: event)
+    }
+
+    /// Return（36）与小键盘 Enter（76），且没有 ⌘ / ⌥ / ⌃（Shift 单独按下仍视为确认）
+    private func isReturnOrEnter(_ event: NSEvent) -> Bool {
+        guard event.keyCode == 36 || event.keyCode == 76 else { return false }
+        return event.modifierFlags.intersection([.command, .option, .control]).isEmpty
     }
 
     enum EditorCommand: Hashable {
@@ -701,7 +722,7 @@ public final class SelectionCanvasView: NSView, EditorToolbarDelegate {
     /// 不能变成「误触即丢数据」的陷阱（编辑中请按 Esc 重新截图）。
     private func requestSelectWholeScreen() {
         guard selection == nil else {
-            showToast("编辑中不能改选区，请按 Esc 重新截图")
+            showToast(Self.cannotChangeSelectionMessage)
             return
         }
         selection = bounds
@@ -1150,14 +1171,14 @@ public final class SelectionCanvasView: NSView, EditorToolbarDelegate {
     private func copyColorUnderCursor() {
         guard let point = pointerLocation() ?? selection.map({ CGPoint(x: $0.midX, y: $0.midY) }) else { return }
         guard let color = pixelColor(at: point) else { return }
-        PasteboardWriter.writeText(color.hexString.uppercased())
+        PasteboardWriter.writeText(color.hexString.uppercased(), to: colorPasteboard)
         showToast("已复制颜色 \(color.hexString.uppercased())")
     }
 
     private func pickColor(at point: CGPoint) {
         guard !didPickColor, let color = pixelColor(at: point) else { return }
         didPickColor = true
-        PasteboardWriter.writeText(color.hexString.uppercased())
+        PasteboardWriter.writeText(color.hexString.uppercased(), to: colorPasteboard)
         showToast("已复制颜色 \(color.hexString.uppercased())")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) { [weak self] in
             guard let self else { return }
@@ -1502,6 +1523,14 @@ public final class SelectionCanvasView: NSView, EditorToolbarDelegate {
 
     /// 撤销栈深度（回归测试：编辑中「全选整屏」不得清空撤销栈）
     var undoStackCount: Int { undoStack.count }
+
+    /// 重做栈深度（回归测试：点选区外不得丢掉可重做的记录）
+    var redoStackCount: Int { redoStack.count }
+
+    /// 当前非模态提示文案（回归测试用）
+    var currentToastText: String? { toastText }
+
+    static let cannotChangeSelectionMessage = "编辑中不能改选区，请按 Esc 重新截图"
 
     /// 选区几何正在变化：位图缓存的键包含完整选区，此时命中不了，直接实时绘制
     private var isSelectionGeometryChanging: Bool {
