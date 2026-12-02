@@ -145,6 +145,8 @@ final class CanvasInteractionTests: XCTestCase {
         press("r", keyCode: 15, modifiers: .command)
         drag(from: CGPoint(x: 150, y: 150), to: CGPoint(x: 300, y: 250))
         XCTAssertEqual(canvas.annotations.count, 1)
+        // 样式只作用于移动工具下选中的标注：先切回移动工具再点选
+        press("g", keyCode: 5, modifiers: .command)
         canvas.selectedAnnotationID = canvas.annotations[0].id
         let original = canvas.annotations[0].color
         let changed = original == RGBAColor.blue ? RGBAColor.red : RGBAColor.blue
@@ -1016,6 +1018,122 @@ final class CanvasInteractionTests: XCTestCase {
         drag(from: CGPoint(x: 500, y: 450), to: CGPoint(x: 700, y: 550))
         XCTAssertEqual(try XCTUnwrap(canvas.selection), CGRect(x: 500, y: 450, width: 200, height: 100))
         XCTAssertTrue(canvas.annotations.isEmpty)
+    }
+
+    // MARK: - v1.4 回归：样式误改 / 位图重建 / 撤销选中 / 命中优先级
+
+    func testStyleChangeInDrawingToolDoesNotModifyLastStroke() {
+        drag(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 500, y: 400))
+        press("r", keyCode: 15, modifiers: .command)
+        drag(from: CGPoint(x: 150, y: 150), to: CGPoint(x: 300, y: 250))
+        XCTAssertEqual(canvas.annotations.count, 1)
+        let originalColor = canvas.annotations[0].color
+        let originalWidth = canvas.annotations[0].lineWidth
+
+        // 仍在矩形工具里改样式：作用于下一笔，不能回改刚画完的形状
+        canvas.toolbar(EditorToolbarView(), perform: .selectColor(.blue))
+        canvas.toolbar(EditorToolbarView(), perform: .selectLineWidth(8))
+        XCTAssertEqual(canvas.annotations[0].color, originalColor, "绘制工具下改颜色不应回改上一笔")
+        XCTAssertEqual(canvas.annotations[0].lineWidth, originalWidth, "绘制工具下改线宽不应回改上一笔")
+
+        // 切回移动工具后再改，才作用到选中的标注
+        press("g", keyCode: 5, modifiers: .command)
+        canvas.toolbar(EditorToolbarView(), perform: .selectColor(.blue))
+        XCTAssertEqual(canvas.annotations[0].color, .blue, "移动工具下改颜色应作用于选中标注")
+    }
+
+    func testClickingAnnotationKeepsCachedAnnotationLayer() throws {
+        drag(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 500, y: 400))
+        press("r", keyCode: 15, modifiers: .command)
+        drag(from: CGPoint(x: 150, y: 150), to: CGPoint(x: 350, y: 280))
+        press("g", keyCode: 5, modifiers: .command)
+
+        func renderCanvas() throws {
+            let rep = try XCTUnwrap(canvas.bitmapImageRepForCachingDisplay(in: canvas.bounds))
+            canvas.cacheDisplay(in: canvas.bounds, to: rep)
+        }
+        try renderCanvas()
+        let before = canvas.annotationLayerRenderCount
+        click(at: CGPoint(x: 150, y: 200))
+        XCTAssertNotNil(canvas.selectedAnnotationID, "应选中矩形")
+        try renderCanvas()
+        XCTAssertEqual(canvas.annotationLayerRenderCount, before, "点击标注不应丢弃整张选区标注位图")
+    }
+
+    func testUndoAfterDeleteRestoresSelection() {
+        drag(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 500, y: 400))
+        press("r", keyCode: 15, modifiers: .command)
+        drag(from: CGPoint(x: 150, y: 150), to: CGPoint(x: 300, y: 250))
+        press("g", keyCode: 5, modifiers: .command)
+        click(at: CGPoint(x: 150, y: 200))
+        XCTAssertNotNil(canvas.selectedAnnotationID)
+        sendKey(keyCode: 51)
+        XCTAssertTrue(canvas.annotations.isEmpty)
+        XCTAssertNil(canvas.selectedAnnotationID)
+
+        canvas.undo(nil)
+        XCTAssertEqual(canvas.annotations.count, 1)
+        XCTAssertEqual(canvas.selectedAnnotationID, canvas.annotations[0].id, "撤销后应恢复选中")
+        XCTAssertEqual(canvas.currentColor, canvas.annotations[0].color, "撤销后工具栏样式应与选中标注一致")
+    }
+
+    func testUnfilledRectangleDoesNotStealSelectionFromInnerAnnotation() {
+        drag(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 500, y: 400))
+        press("j", keyCode: 38, modifiers: .command)
+        drag(from: CGPoint(x: 200, y: 200), to: CGPoint(x: 300, y: 250))
+        press("r", keyCode: 15, modifiers: .command)
+        drag(from: CGPoint(x: 150, y: 150), to: CGPoint(x: 350, y: 300))
+        press("g", keyCode: 5, modifiers: .command)
+
+        // 点框内的箭头：后画的未填充矩形不应抢走选中
+        click(at: CGPoint(x: 250, y: 225))
+        guard let selected = canvas.selectedAnnotation,
+              case .arrow = selected.kind else {
+            return XCTFail("应选中箭头，而不是后画的未填充矩形")
+        }
+    }
+
+    func testFillShortcutWhileEditingTextDoesNotModifyAnnotation() throws {
+        drag(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 500, y: 400))
+        press("t", keyCode: 17, modifiers: .command)
+        click(at: CGPoint(x: 200, y: 200))
+        let box = try XCTUnwrap(canvas.textEditingBox)
+        box.setText("Hello MyPaste")
+        canvas.commitTextEditing()
+        XCTAssertEqual(canvas.annotations.count, 1)
+        let filledBefore = canvas.annotations[0].filled
+        let undoBefore = canvas.undoStackCount
+
+        guard case let .text(origin, _, _, _) = canvas.annotations[0].kind else {
+            return XCTFail("Expected text annotation")
+        }
+        canvas.beginTextEditing(at: origin, existing: canvas.annotations[0])
+        XCTAssertNotNil(canvas.textEditingBox)
+        press("f", keyCode: 3, modifiers: .command)
+        XCTAssertEqual(canvas.annotations[0].filled, filledBefore, "文字编辑中的 ⌘F 不应改正在编辑的标注")
+        XCTAssertEqual(canvas.undoStackCount, undoBefore, "文字编辑中的 ⌘F 不应写撤销栈")
+    }
+
+    func testMovingTextWiderThanSelectionKeepsItInsideSelection() throws {
+        drag(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 300, y: 300))
+        press("t", keyCode: 17, modifiers: .command)
+        click(at: CGPoint(x: 120, y: 150))
+        let box = try XCTUnwrap(canvas.textEditingBox)
+        box.setText("Hello")
+        canvas.commitTextEditing()
+        XCTAssertEqual(canvas.annotations.count, 1)
+
+        // 放大字号：文字变得比选区宽
+        canvas.toolbar(EditorToolbarView(), perform: .selectFontSize(120))
+        let selectionWidth = try XCTUnwrap(canvas.selection).width
+        XCTAssertGreaterThan(canvas.annotations[0].contentBounds.width, selectionWidth, "文字应比选区宽")
+
+        // 方向键微调 1px：不能把文字推出选区
+        sendKey(keyCode: 123)
+        guard case let .text(origin, _, _, _) = canvas.annotations[0].kind else {
+            return XCTFail("Expected text annotation")
+        }
+        XCTAssertGreaterThanOrEqual(origin.x, -0.5, "文字不应被反向推出选区")
     }
 
     // MARK: - Event helpers

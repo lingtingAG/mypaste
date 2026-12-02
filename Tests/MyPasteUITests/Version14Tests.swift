@@ -753,6 +753,392 @@ final class Version14Tests: XCTestCase {
         XCTAssertEqual(pinned, 1, "贴图交付不应被新的剪贴板写入取消")
     }
 
+    // MARK: - v1.4 贴图持久化回归
+
+    /// 贴图与历史库必须复用同一份 PNG：整图只编码一次
+    func testPinFlowEncodesPNGOnceAndSharesBytesWithHistory() throws {
+        let pinRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mypaste-pin-once-\(UUID().uuidString)", isDirectory: true)
+        let historyRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mypaste-history-once-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: pinRoot, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: historyRoot, withIntermediateDirectories: true)
+        let suiteName = "mypaste.tests.v14.pinOnce"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defaults.removePersistentDomain(forName: suiteName)
+        let store = PinStore(rootURL: pinRoot)
+        let board = PinBoard(store: store)
+        let historyStore = HistoryStore(rootURL: historyRoot)
+        let settings = AppSettings(defaults: defaults)
+        settings.autoSave = false
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer {
+            board.closeAll()
+            pasteboard.releaseGlobally()
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: pinRoot)
+            try? FileManager.default.removeItem(at: historyRoot)
+        }
+        let controller = CaptureController(
+            pinBoard: board,
+            environment: CaptureEnvironment(
+                pasteboard: pasteboard,
+                historyStore: historyStore,
+                settings: settings
+            )
+        )
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
+
+        PinEncodeCounter.reset()
+        controller.presentPin(
+            CaptureResult(
+                image: Self.makeImage(width: 120, height: 90),
+                screen: screen,
+                screenRect: .zero,
+                scale: 2
+            )
+        )
+        waitUntil(10) { board.count == 1 }
+        waitUntil(10) { historyStore.entries().count == 1 }
+        waitUntil(10) { self.pinFiles(in: pinRoot).count == 1 }
+
+        XCTAssertEqual(PinEncodeCounter.total(), 1, "贴图与历史必须复用同一份 PNG，不能各编码一次")
+        XCTAssertEqual(PinEncodeCounter.count("pinStore"), 0, "贴图文件不应再整图编码一次")
+
+        let pinFile = try XCTUnwrap(self.pinFiles(in: pinRoot).first)
+        let historyFile = try XCTUnwrap(historyStore.entries().first?.url)
+        XCTAssertEqual(
+            try Data(contentsOf: pinFile),
+            try Data(contentsOf: historyFile),
+            "贴图文件与历史原图必须是同一份字节"
+        )
+    }
+
+    /// 贴图窗口不等整图编码：先出现，编码完成后再回填文件
+    func testPinWindowAppearsBeforePNGEncodingCompletes() throws {
+        let pinRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mypaste-pin-immediate-\(UUID().uuidString)", isDirectory: true)
+        let historyRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mypaste-history-immediate-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: pinRoot, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: historyRoot, withIntermediateDirectories: true)
+        let suiteName = "mypaste.tests.v14.pinImmediate"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defaults.removePersistentDomain(forName: suiteName)
+        let store = PinStore(rootURL: pinRoot)
+        let board = PinBoard(store: store)
+        let historyStore = HistoryStore(rootURL: historyRoot)
+        let settings = AppSettings(defaults: defaults)
+        settings.autoSave = false
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer {
+            board.closeAll()
+            pasteboard.releaseGlobally()
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: pinRoot)
+            try? FileManager.default.removeItem(at: historyRoot)
+        }
+        let controller = CaptureController(
+            pinBoard: board,
+            environment: CaptureEnvironment(
+                pasteboard: pasteboard,
+                historyStore: historyStore,
+                settings: settings
+            )
+        )
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
+
+        controller.presentPin(
+            CaptureResult(
+                image: Self.makeImage(width: 120, height: 90),
+                screen: screen,
+                screenRect: .zero,
+                scale: 2
+            )
+        )
+        // 贴图窗口立即出现：不能等整图编码（5K 屏要 0.4~1.5s）
+        XCTAssertEqual(board.count, 1, "贴图窗口应立即出现，不等整图编码")
+        // 文件内容随后回填
+        waitUntil(10) { self.pinFiles(in: pinRoot).count == 1 }
+        XCTAssertEqual(self.pinFiles(in: pinRoot).count, 1, "编码完成后应回填贴图文件")
+    }
+
+    /// 原图文件缺失的记录不可恢复：丢弃并提示，不再写回清单
+    func testRestoreDropsRecordsWhoseFileIsMissing() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mypaste-missing-pin-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = PinStore(rootURL: root)
+        let id = UUID()
+        let payload = """
+        {"schemaVersion":1,"pins":[\
+        {"id":"\(id.uuidString)","fileName":"gone.png","frame":[10,20,100,80],\
+        "alpha":1,"alwaysOnTop":true,"initialDisplaySize":[100,80],"isHidden":false}]}
+        """
+        try Data(payload.utf8).write(to: store.manifestURL)
+
+        let board = PinBoard(store: store)
+        defer { board.closeAll() }
+        board.restoreAll()
+
+        XCTAssertEqual(board.count, 0, "文件已缺失的贴图不应被恢复")
+        XCTAssertEqual(board.missingFileCount, 1, "缺失的贴图必须被计数并提示用户")
+        XCTAssertTrue(store.loadRecords().isEmpty, "文件已缺失的记录不应写回清单")
+        XCTAssertTrue(
+            board.lastMissingFileNoticeDetail?.contains("已从清单移除") == true,
+            "清单确实被写回时，文案应说明记录已移除"
+        )
+    }
+
+    /// 清单损坏（.partial）时按设计不写回：缺失文件的记录仍在原清单里，
+    /// 提示文案不能说「已从清单移除」，否则与实际行为不符。
+    func testMissingFileNoticeWordingMatchesPartialManifestBehavior() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mypaste-missing-partial-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = PinStore(rootURL: root)
+        let id = UUID()
+        let payload = """
+        {"schemaVersion":1,"pins":[\
+        {"id":"\(id.uuidString)","fileName":"gone.png","frame":[10,20,100,80],\
+        "alpha":1,"alwaysOnTop":true,"initialDisplaySize":[100,80],"isHidden":false},\
+        {"id":"not-a-uuid","fileName":"broken.png"}]}
+        """
+        try Data(payload.utf8).write(to: store.manifestURL)
+        let original = try Data(contentsOf: store.manifestURL)
+
+        let board = PinBoard(store: store)
+        defer { board.closeAll() }
+        board.restoreAll()
+
+        XCTAssertEqual(board.missingFileCount, 1)
+        XCTAssertEqual(
+            try Data(contentsOf: store.manifestURL),
+            original,
+            "清单损坏时按设计不写回，原文件必须保持原样"
+        )
+        XCTAssertTrue(
+            board.lastMissingFileNoticeDetail?.contains("未写回") == true,
+            "清单未写回时，文案不能说记录已从清单移除"
+        )
+    }
+
+    /// 清单里的 fileName 含 .. 时不得越出贴图目录读取或删除文件
+    func testManifestFileNameWithParentPathIsNotReadOrDeleted() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mypaste-escape-pin-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let outside = root.deletingLastPathComponent()
+            .appendingPathComponent("mypaste-outside-\(UUID().uuidString).png")
+        try ImageExporter.write(Self.makeImage(width: 20, height: 16), to: outside)
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: outside)
+        }
+        let store = PinStore(rootURL: root)
+        let id = UUID()
+        let payload = """
+        {"schemaVersion":1,"pins":[\
+        {"id":"\(id.uuidString)","fileName":"../\(outside.lastPathComponent)","frame":[10,20,100,80],\
+        "alpha":1,"alwaysOnTop":true,"initialDisplaySize":[100,80],"isHidden":false}]}
+        """
+        try Data(payload.utf8).write(to: store.manifestURL)
+
+        let board = PinBoard(store: store)
+        defer { board.closeAll() }
+        board.restoreAll()
+
+        XCTAssertEqual(board.count, 0, "越界的 fileName 不得被读取")
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: outside.path),
+            "贴图目录之外的文件既不能被读取也不能被删除"
+        )
+        XCTAssertTrue(
+            store.canOverwriteManifest,
+            "只有坏路径的记录属于垃圾数据，不应冻结清单，否则贴图从此永久不再落盘"
+        )
+    }
+
+    /// 旧清单缺少后来新增的字段时仍要能解码，清单也必须保持可写
+    func testLegacyManifestWithoutOptionalFieldsStillDecodesAndStaysWritable() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mypaste-legacy-pin-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = PinStore(rootURL: root)
+        let id = UUID()
+        // 旧清单没有 alpha / alwaysOnTop / initialDisplaySize / isHidden
+        let payload = """
+        {"schemaVersion":1,"pins":[\
+        {"id":"\(id.uuidString)","fileName":"legacy.png","frame":[10,20,100,80]}]}
+        """
+        try Data(payload.utf8).write(to: store.manifestURL)
+
+        let loaded = store.loadManifest()
+        guard case let .success(pins) = loaded else {
+            return XCTFail("缺字段的旧清单应能解码，实际是 \(loaded)")
+        }
+        XCTAssertEqual(pins.count, 1)
+        XCTAssertEqual(pins[0].id, id)
+        XCTAssertEqual(pins[0].alpha, 1)
+        XCTAssertTrue(pins[0].alwaysOnTop)
+        XCTAssertFalse(pins[0].isHidden)
+        XCTAssertEqual(pins[0].initialDisplaySize.width, 100, accuracy: 0.5)
+        XCTAssertTrue(store.canOverwriteManifest, "缺字段不能把清单永久判成损坏")
+        XCTAssertNoThrow(try store.saveRecords(pins))
+        XCTAssertEqual(store.loadRecords().count, 1)
+    }
+
+    /// 显示位图必须按显示尺寸解码，不能整图解码后缩放
+    func testDisplayBitmapIsDecodedAtTargetSizeInsteadOfFullResolution() throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mypaste-display-\(UUID().uuidString).png")
+        try ImageExporter.write(Self.makeImage(width: 800, height: 600), to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let backing = PinImageBacking(
+            fileURL: url,
+            pixelSize: CGSize(width: 800, height: 600),
+            pointSize: CGSize(width: 100, height: 75),
+            backingScale: 2
+        )
+        waitUntil(5) { backing.displayPixelCount > 0 }
+        XCTAssertEqual(backing.displayPixelCount, 200 * 150, "显示位图尺寸必须是显示尺寸 × backingScale")
+        XCTAssertLessThan(backing.displayPixelCount, 800 * 600)
+        XCTAssertEqual(
+            PinImageBacking.testingLastThumbnailMaxPixelSize,
+            200,
+            "解码目标边长必须是显示尺寸，不能是原图尺寸"
+        )
+        XCTAssertEqual(backing.retainedOriginalPixelCount, 0, "不应常驻全分辨率原图")
+    }
+
+    /// 内存原图还在时，显示位图重建必须放到后台，不能同步卡住主线程
+    func testDisplayRebuildWithInMemoryOriginalRunsOffMainThread() throws {
+        let backing = PinImageBacking(
+            image: Self.makeImage(width: 400, height: 300),
+            pointSize: CGSize(width: 200, height: 150),
+            backingScale: 1
+        )
+        XCTAssertEqual(backing.displayPixelCount, 200 * 150)
+
+        backing.rebuildDisplay(pointSize: CGSize(width: 100, height: 75), backingScale: 1)
+        XCTAssertEqual(
+            backing.displayPixelCount,
+            200 * 150,
+            "内存原图的整图重采样必须放到后台，不能在主线程同步完成"
+        )
+        waitUntil(5) { backing.displayPixelCount == 100 * 75 }
+        XCTAssertEqual(backing.displayPixelCount, 100 * 75)
+    }
+
+    /// adopt 还在途时贴图记录必须已经进清单，中途退出不能丢记录
+    func testPinRecordIsPersistedWhileAdoptIsStillInFlight() throws {
+        defer { PinBoard.testingAdoptDelay = 0 }
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mypaste-inflight-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let store = PinStore(rootURL: root)
+        let board = PinBoard(store: store)
+        defer {
+            board.closeAll()
+            try? FileManager.default.removeItem(at: root)
+        }
+        PinBoard.testingAdoptDelay = 0.5
+        let pin = board.present(
+            image: Self.makeImage(width: 40, height: 30),
+            at: nil,
+            screen: screen,
+            scale: 2,
+            preferredSize: CGSize(width: 40, height: 30)
+        )
+        XCTAssertNil(pin.ownedFileURL, "文件还在写，不应已经有落盘文件")
+
+        let records = store.loadRecords()
+        XCTAssertEqual(records.count, 1, "贴图创建时就要写进清单")
+        XCTAssertEqual(records.first?.id, pin.persistenceID)
+        let fileName = try XCTUnwrap(records.first?.fileName)
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: root.appendingPathComponent(fileName).path),
+            "文件此时还没落盘"
+        )
+    }
+
+    /// 隐藏贴图必须给出用户看得见的反馈，不能把提示画在已隐藏的视图上
+    func testHidingPinShowsVisibleFeedbackInsteadOfHudOnHiddenView() throws {
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
+        let (board, pinRoot) = try makeIsolatedBoard()
+        defer {
+            board.closeAll()
+            try? FileManager.default.removeItem(at: pinRoot)
+        }
+        let pin = board.present(
+            image: Self.makeImage(width: 40, height: 30),
+            at: nil,
+            screen: screen,
+            scale: 2,
+            preferredSize: CGSize(width: 40, height: 30)
+        )
+        let view = try XCTUnwrap(pin.window?.contentView as? PinContentView)
+        var feedback: String?
+        view.hideFeedback = { title, _ in feedback = title }
+
+        view.hidePin()
+
+        XCTAssertNotNil(feedback, "隐藏贴图必须有可见反馈")
+        XCTAssertNil(view.hudText, "提示不能画在已经隐藏的视图上")
+        XCTAssertNotEqual(pin.window?.isVisible, true, "贴图应已隐藏")
+    }
+
+    /// 保存在途时删除贴图，原图文件必须被删除（不能残留到下次启动清扫）
+    func testDeletingPinDuringInFlightSaveStillDeletesOwnedFile() throws {
+        defer { PinImageBacking.testingDecodeDelay = 0 }
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mypaste-inflight-save-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let saveURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mypaste-inflight-save-out-\(UUID().uuidString).png")
+        let store = PinStore(rootURL: root)
+        let board = PinBoard(store: store)
+        defer {
+            board.closeAll()
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: saveURL)
+        }
+        // 整个场景放在 autoreleasepool 里：贴图被关掉后不再有人持有它
+        var owned: URL?
+        autoreleasepool {
+            board.present(
+                image: Self.makeImage(width: 48, height: 32),
+                at: nil,
+                screen: screen,
+                scale: 2,
+                preferredSize: CGSize(width: 48, height: 32)
+            )
+            waitUntil(5) { store.loadRecords().count == 1 }
+            // 等贴图文件就绪：内存原图已释放，复制 / 保存才会走解码文件的路径
+            waitUntil(5) { ownedFileURL(board: board) != nil }
+            if let fileName = store.loadRecords().first?.fileName {
+                owned = root.appendingPathComponent(fileName)
+            }
+            PinImageBacking.testingDecodeDelay = 0.3
+            startSaveInFlight(board: board, to: saveURL)
+            board.closeAll()
+        }
+        let ownedURL = try XCTUnwrap(owned)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: ownedURL.path))
+
+        waitUntil(5) { !FileManager.default.fileExists(atPath: ownedURL.path) }
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: ownedURL.path),
+            "在途保存结束后贴图文件必须删除，不能残留到下次启动清扫"
+        )
+    }
+
     // MARK: - Helpers
 
     private func makeSession(
@@ -784,6 +1170,25 @@ final class Version14Tests: XCTestCase {
             .appendingPathComponent("mypaste-pins-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         return (PinBoard(store: PinStore(rootURL: root)), root)
+    }
+
+    /// 贴图目录里的 PNG 文件
+    private func pinFiles(in root: URL) -> [URL] {
+        ((try? FileManager.default.contentsOfDirectory(
+            at: root,
+            includingPropertiesForKeys: nil
+        )) ?? []).filter { $0.pathExtension.lowercased() == "png" }
+    }
+
+    /// 启动一次在途保存后立刻放开贴图引用：模拟窗口被关掉后没人再持有它
+    private func startSaveInFlight(board: PinBoard, to url: URL) {
+        guard let pin = board.controllers.first else { return }
+        pin.writeOriginal(to: url) { _ in }
+    }
+
+    /// 贴图自己的原图文件（贴图文件就绪后才有值）
+    private func ownedFileURL(board: PinBoard) -> URL? {
+        board.controllers.first?.ownedFileURL
     }
 
     private func waitUntil(_ timeout: TimeInterval, _ condition: () -> Bool) {

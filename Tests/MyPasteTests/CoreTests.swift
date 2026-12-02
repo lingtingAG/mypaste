@@ -1562,6 +1562,165 @@ final class CoreTests: XCTestCase {
         XCTAssertTrue(SpaceSavingWriter.cloneOrLink(from: source, to: root.appendingPathComponent("clone-check.png")))
     }
 
+    // MARK: - v1.4 回归：标注命中 / 选区钳位 / 文字缩放
+
+    func testUnfilledShapeOnlyHitsOutlineForSelection() {
+        let rect = Annotation(
+            kind: .rectangle(CGRect(x: 10, y: 10, width: 100, height: 50)),
+            color: .red,
+            lineWidth: 4
+        )
+        // 未填充：内部没有笔迹，选中不应命中；描边处命中
+        XCTAssertFalse(rect.hitTestForSelection(CGPoint(x: 60, y: 35)), "未填充矩形内部不应抢走内部标注的选中")
+        XCTAssertTrue(rect.hitTestForSelection(CGPoint(x: 10, y: 35)))
+        XCTAssertTrue(rect.hitTestForSelection(CGPoint(x: 60, y: 10)))
+
+        // 填充后整块可见，内部命中
+        let filled = Annotation(
+            kind: .rectangle(CGRect(x: 10, y: 10, width: 100, height: 50)),
+            color: .red,
+            lineWidth: 4,
+            filled: true
+        )
+        XCTAssertTrue(filled.hitTestForSelection(CGPoint(x: 60, y: 35)))
+
+        // 椭圆同理
+        let ellipse = Annotation(
+            kind: .ellipse(CGRect(x: 10, y: 10, width: 100, height: 50)),
+            color: .red,
+            lineWidth: 4
+        )
+        XCTAssertFalse(ellipse.hitTestForSelection(CGPoint(x: 60, y: 35)))
+        XCTAssertTrue(ellipse.hitTestForSelection(CGPoint(x: 60, y: 10)))
+
+        // 箭头、画笔、序号仍按各自形状命中
+        let arrow = Annotation(kind: .arrow(from: CGPoint(x: 0, y: 0), to: CGPoint(x: 100, y: 100)), color: .red)
+        XCTAssertTrue(arrow.hitTestForSelection(CGPoint(x: 50, y: 52)))
+        XCTAssertFalse(arrow.hitTestForSelection(CGPoint(x: 10, y: 90)))
+    }
+
+    func testClampedKeepsOversizedAnnotationAnchoredToMinEdge() {
+        let text = Annotation(
+            kind: .text(origin: CGPoint(x: 10, y: 20), string: "Hello World", fontSize: 20, wrapWidth: nil),
+            color: .red
+        )
+        let clamped = text.clamped(to: CGSize(width: 100, height: 200))
+        XCTAssertEqual(clamped.contentBounds.minX, 0, accuracy: 0.5, "比选区宽的标注应锚定左边界")
+        XCTAssertGreaterThanOrEqual(clamped.contentBounds.minX, -0.5, "不能被反向推出选区")
+
+        // 宽度正常时仍按右边界钳位
+        let small = Annotation(kind: .rectangle(CGRect(x: 80, y: 10, width: 40, height: 20)), color: .red)
+        let clampedSmall = small.clamped(to: CGSize(width: 100, height: 100))
+        XCTAssertEqual(clampedSmall.contentBounds.maxX, 100, accuracy: 0.5)
+    }
+
+    func testTextResizeMovesWithLeftHandleAndKeepsSingleLine() throws {
+        let text = Annotation(
+            kind: .text(origin: CGPoint(x: 20, y: 30), string: "Hello", fontSize: 24, wrapWidth: nil),
+            color: .red
+        )
+        let bounds = text.contentBounds
+
+        // 左侧手柄向左拖 40pt：文字要跟着走（原来会原地不动）
+        var shifted = bounds
+        shifted.origin.x -= 40
+        shifted.size.width += 40
+        let moved = text.mapped(from: bounds, to: shifted)
+        guard case let .text(origin, _, _, _) = moved.kind else {
+            return XCTFail("Expected text annotation")
+        }
+        XCTAssertEqual(origin.x, bounds.minX - 40, accuracy: 0.5, "左侧手柄要带着文字一起移动")
+
+        // 下边手柄向下拖 40pt：字号放大，但不能把单词撕成多行
+        var taller = bounds
+        taller.size.height += 40
+        let scaled = text.mapped(from: bounds, to: taller)
+        guard case let .text(_, string, fontSize, wrapWidth) = scaled.kind else {
+            return XCTFail("Expected text annotation")
+        }
+        XCTAssertGreaterThan(fontSize, 24)
+        XCTAssertNil(wrapWidth, "纵向放大不应让文字折行")
+        XCTAssertEqual(TextMetrics.wrappedLines(string, fontSize: fontSize, wrapWidth: wrapWidth).count, 1)
+    }
+
+    func testTextSizeFromLinesMatchesStringMeasurement() {
+        let string = "Hello World"
+        let lines = TextMetrics.wrappedLines(string, fontSize: 18, wrapWidth: nil)
+        XCTAssertEqual(
+            TextMetrics.textSize(lines: lines, fontSize: 18, wrapWidth: nil),
+            TextMetrics.textSize(string, fontSize: 18, wrapWidth: nil)
+        )
+        let wrapped = TextMetrics.wrappedLines(string, fontSize: 18, wrapWidth: 40)
+        XCTAssertEqual(
+            TextMetrics.textSize(lines: wrapped, fontSize: 18, wrapWidth: 40),
+            TextMetrics.textSize(string, fontSize: 18, wrapWidth: 40)
+        )
+    }
+
+    func testLargeEllipseOutlineHitBandIsNotUnderestimated() {
+        let rect = CGRect(x: 0, y: 0, width: 4000, height: 2000)
+        let ellipse = Annotation(kind: .ellipse(rect), color: .red, lineWidth: 4)
+        // 上边缘内侧 2pt：命中带按真实距离算，不能被采样近似吞掉
+        XCTAssertTrue(
+            ellipse.hitTestForSelection(CGPoint(x: rect.midX, y: rect.minY + 2)),
+            "大椭圆描边内侧 2pt 应命中"
+        )
+        XCTAssertTrue(ellipse.hitTestForSelection(CGPoint(x: rect.midX, y: rect.minY)))
+        XCTAssertFalse(
+            ellipse.hitTestForSelection(CGPoint(x: rect.midX, y: rect.minY + 40)),
+            "离描边 40pt 不应命中"
+        )
+    }
+
+    /// 椭圆描边距离必须按真实几何算：折线采样在超大椭圆上会偏出数个点，
+    /// 命中带宽度随之缩水。采样点刻意落在相邻折线顶点之间（折线近似误差最大的位置）。
+    func testEllipseOutlineDistanceIsGeometricallyAccurate() {
+        let rect = CGRect(x: 0, y: 0, width: 4000, height: 2000)
+        let rx = rect.width / 2
+        let ry = rect.height / 2
+        for step in 0..<48 {
+            let angle = (Double(step) + 0.5) * Double.pi / 24
+            let onEdge = CGPoint(
+                x: rect.midX + rx * CGFloat(cos(angle)),
+                y: rect.midY + ry * CGFloat(sin(angle))
+            )
+            XCTAssertLessThan(
+                Geometry.distanceToEllipseOutline(onEdge, rect: rect),
+                1,
+                "椭圆描边上的点到描边距离应接近 0（角度 \(step)）"
+            )
+        }
+    }
+
+    /// 离边界几 pt 的点同样要算准：只测边界上的点会让任何 |r−1|×scale 公式
+    /// 都返回 0，守不住「曲率半径换算写错」这种情况。
+    func testEllipseOutlineDistanceIsAccurateAwayFromBoundary() {
+        let rect = CGRect(x: 0, y: 0, width: 4000, height: 2000)
+        let rx = rect.width / 2
+        let ry = rect.height / 2
+        for step in 0..<24 {
+            let angle = (Double(step) + 0.5) * Double.pi / 24
+            let onEdge = CGPoint(
+                x: rect.midX + rx * CGFloat(cos(angle)),
+                y: rect.midY + ry * CGFloat(sin(angle))
+            )
+            // 沿内法线往里走 5pt：到描边的真实距离就是 5pt
+            let normalX = CGFloat(cos(angle)) / rx
+            let normalY = CGFloat(sin(angle)) / ry
+            let normalLength = hypot(normalX, normalY)
+            let inward = CGPoint(
+                x: onEdge.x - 5 * normalX / normalLength,
+                y: onEdge.y - 5 * normalY / normalLength
+            )
+            XCTAssertEqual(
+                Geometry.distanceToEllipseOutline(inward, rect: rect),
+                5,
+                accuracy: 0.05,
+                "离边界 5pt 的点到描边距离应约等于 5pt（角度 \(step)）"
+            )
+        }
+    }
+
     // MARK: - Helpers
 
     private func makeTestImage(width: Int, height: Int) throws -> CGImage {
