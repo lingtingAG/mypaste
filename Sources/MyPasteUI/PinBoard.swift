@@ -11,6 +11,12 @@ public final class PinBoard {
     /// 清单里有记录但本次未能打开的贴图，清扫和回写时仍需保留。
     private var unrestoredRecords: [PersistedPin] = []
     private var protectedURLs: Set<URL> = []
+    /// 延迟删除期间强持有贴图：贴图先析构会让删除永远不执行，文件残留到下次启动清扫。
+    private var pendingDeletions: [URL: PinWindowController] = [:]
+    /// 恢复时发现文件已缺失的记录数：这些记录被判为不可恢复并从清单丢弃。
+    private(set) var missingFileCount = 0
+    /// 测试用：最近一次「贴图文件缺失」提示的正文（文案必须与清单是否写回一致）
+    private(set) var lastMissingFileNoticeDetail: String?
     /// 测试用：几何变化后的落盘延迟。
     var persistDebounce: TimeInterval = 0.25
     /// 测试用：adopt 写出前的延迟。
@@ -41,35 +47,44 @@ public final class PinBoard {
         originalText: String? = nil,
         preferredSize: CGSize? = nil,
         originalFileURL: URL? = nil,
-        restore: PersistedPin? = nil
+        pngData: Data? = nil,
+        waitsForHostPNG: Bool = false
     ) -> PinWindowController {
         let frame = placedFrame(
             preferredSize: preferredSize,
             rect: rect,
-            restore: restore,
+            restore: nil,
             screen: screen,
             scale: scale,
             imageSize: CGSize(width: image.width, height: image.height)
         )
-        let ownedURL: URL?
-        if let restore {
-            ownedURL = store.rootURL.appendingPathComponent(restore.fileName)
-        } else if let originalFileURL, isStoreFile(originalFileURL) {
-            ownedURL = originalFileURL
-        } else {
-            ownedURL = nil
-        }
-        let baseline = Self.baselineSize(for: restore, frame: frame)
+        let plan = makeFilePlan(
+            originalFileURL: originalFileURL,
+            pngData: pngData,
+            image: image,
+            waitsForHostPNG: waitsForHostPNG
+        )
         let controller = PinWindowController(
             image: image,
             frame: frame,
-            originalText: originalText ?? restore?.originalText,
-            originalFileURL: (ownedURL.flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }),
-            persistenceID: restore?.id ?? UUID(),
-            initialDisplaySize: baseline
+            originalText: originalText,
+            originalFileURL: plan.existingFileURL,
+            plannedFileURL: plan.url,
+            persistenceID: UUID(),
+            initialDisplaySize: frame.size
         )
-        configure(controller, restore: restore, adoptImage: restore == nil ? image : nil, adoptSource: originalFileURL)
+        configure(controller, restore: nil, plan: plan)
         return controller
+    }
+
+    /// 回填已编码的 PNG：贴图窗口已经先出现（不等整图编码），
+    /// 这里补上文件内容。贴图若在此之前已关闭，文件不会留在贴图目录里。
+    public func attachEncodedPNG(_ pin: PinWindowController, pngData: Data) {
+        guard var plan = pendingPlans[pin.persistenceID] else { return }
+        pendingPlans[pin.persistenceID] = nil
+        plan.pngData = pngData
+        plan.image = nil
+        writePlannedFile(for: pin, plan: plan)
     }
 
     public func restoreAll() {
@@ -86,11 +101,16 @@ public final class PinBoard {
             )
             return
         case let .success(records):
-            restore(records)
+            let missing = restore(records)
             store.sweepOrphans(
                 referencedFileNames: referencedNames(also: records),
                 protectedURLs: protectedURLs
             )
+            if missing > 0 {
+                // 文件已缺失的记录不再写回清单
+                let rewritten = persistNow()
+                showMissingFileNotice(missing, manifestRewritten: rewritten)
+            }
         case let .partial(records):
             AppNotice.show(
                 title: "部分贴图记录无法读取",
@@ -98,8 +118,11 @@ public final class PinBoard {
                 duration: 4,
                 dedupe: false
             )
-            restore(records)
+            let missing = restore(records)
             // 不扫孤儿、不写回，避免丢掉未能解码的记录所引用的文件
+            if missing > 0 {
+                showMissingFileNotice(missing, manifestRewritten: false)
+            }
         }
     }
 
@@ -144,15 +167,21 @@ public final class PinBoard {
         persistNow()
     }
 
-    private func restore(_ records: [PersistedPin]) {
+    /// 恢复贴图，返回「原图文件已缺失」的记录数
+    private func restore(_ records: [PersistedPin]) -> Int {
         isPersistingSuppressed = true
         defer { isPersistingSuppressed = false }
         unrestoredRecords.removeAll()
+        missingFileCount = 0
         for record in records {
             let url = store.rootURL.appendingPathComponent(record.fileName)
-            guard FileManager.default.fileExists(atPath: url.path),
-                  let pixelSize = PinImageBacking.imagePixelSize(at: url)
-            else {
+            guard FileManager.default.fileExists(atPath: url.path) else {
+                // 文件确实不在了：判为不可恢复，丢弃并提示，不再写回清单
+                missingFileCount += 1
+                continue
+            }
+            guard let pixelSize = PinImageBacking.imagePixelSize(at: url) else {
+                // 文件在但暂时读不出来：保留记录，等下次启动再试
                 unrestoredRecords.append(record)
                 continue
             }
@@ -181,15 +210,30 @@ public final class PinBoard {
                 persistenceID: record.id,
                 initialDisplaySize: Self.baselineSize(for: record, frame: frame)
             )
-            configure(controller, restore: record, adoptImage: nil, adoptSource: nil)
+            configure(controller, restore: record, plan: nil)
         }
+        return missingFileCount
+    }
+
+    /// 贴图原图缺失的提示：文案必须与清单是否真的写回一致。
+    /// 清单损坏（.partial）时按设计不写回，记录仍在原清单里，下次启动还会再提示一次。
+    private func showMissingFileNotice(_ count: Int, manifestRewritten: Bool) {
+        let detail = manifestRewritten
+            ? "对应文件已不在贴图目录中，记录已从清单移除。"
+            : "对应文件已不在贴图目录中，清单保持原样、未写回，下次启动仍会提示。"
+        lastMissingFileNoticeDetail = detail
+        AppNotice.show(
+            title: "\(count) 张贴图文件已缺失",
+            detail: detail,
+            duration: 4,
+            dedupe: false
+        )
     }
 
     private func configure(
         _ controller: PinWindowController,
         restore: PersistedPin?,
-        adoptImage: CGImage?,
-        adoptSource: URL?
+        plan: FilePlan?
     ) {
         if let restore {
             controller.window?.alphaValue = restore.alpha
@@ -208,9 +252,16 @@ public final class PinBoard {
         } else {
             controller.show()
         }
-        if let adoptImage {
-            adoptOriginal(for: controller, image: adoptImage, sourceURL: adoptSource)
+        if let plan, plan.existingFileURL == nil {
+            if plan.waitsForHostPNG {
+                // 等宿主回填编码结果：贴图已经出现，文件内容稍后写入
+                pendingPlans[controller.persistenceID] = plan
+            } else {
+                writePlannedFile(for: controller, plan: plan)
+            }
         }
+        // 清单先写：贴图文件内容随后落盘，中途退出也不会丢记录
+        persistNow()
     }
 
     private func evictIfNeeded() {
@@ -226,15 +277,67 @@ public final class PinBoard {
         }
     }
 
-    private func adoptOriginal(for pin: PinWindowController, image: CGImage, sourceURL: URL?) {
+    /// 贴图文件的落盘计划：名字先定，内容随后写
+    private struct FilePlan {
+        var fileName: String
+        var url: URL
+        /// 已经在贴图目录里的文件：直接引用，不必再复制一份
+        var existingFileURL: URL?
+        /// 调用方已编码好的 PNG（截图路径与历史库复用同一份字节）
+        var pngData: Data?
+        var image: CGImage?
+        var sourceURL: URL?
+        /// 由宿主稍后回填编码结果：贴图先出现，不等整图编码
+        var waitsForHostPNG: Bool
+    }
+
+    /// 等宿主回填 PNG 的贴图：文件内容由 attachEncodedPNG 写入
+    private var pendingPlans: [UUID: FilePlan] = [:]
+
+    private func makeFilePlan(
+        originalFileURL: URL?,
+        pngData: Data?,
+        image: CGImage,
+        waitsForHostPNG: Bool
+    ) -> FilePlan {
+        if let originalFileURL, isStoreFile(originalFileURL) {
+            return FilePlan(
+                fileName: originalFileURL.lastPathComponent,
+                url: originalFileURL,
+                existingFileURL: originalFileURL,
+                pngData: nil,
+                image: image,
+                sourceURL: nil,
+                waitsForHostPNG: false
+            )
+        }
+        let fileName = PinStore.makeFileName()
+        return FilePlan(
+            fileName: fileName,
+            url: store.rootURL.appendingPathComponent(fileName),
+            existingFileURL: nil,
+            pngData: pngData,
+            image: image,
+            sourceURL: originalFileURL,
+            waitsForHostPNG: waitsForHostPNG
+        )
+    }
+
+    private func writePlannedFile(for pin: PinWindowController, plan: FilePlan) {
         let store = self.store
         let pinID = pin.persistenceID
+        let adoptDelay = Self.testingAdoptDelay
         DispatchQueue.global(qos: .utility).async { [weak pin, weak self] in
-            if Self.testingAdoptDelay > 0 {
-                Thread.sleep(forTimeInterval: Self.testingAdoptDelay)
+            if adoptDelay > 0 {
+                Thread.sleep(forTimeInterval: adoptDelay)
             }
             do {
-                let url = try store.adopt(image: image, sourceURL: sourceURL)
+                let url = try store.writePinFile(
+                    named: plan.fileName,
+                    pngData: plan.pngData,
+                    image: plan.image,
+                    sourceURL: plan.sourceURL
+                )
                 DispatchQueue.main.async {
                     guard let self else {
                         _ = store.deleteFile(at: url)
@@ -244,6 +347,7 @@ public final class PinBoard {
                         pin.attachOriginalFile(url)
                         self.persistNow()
                     } else {
+                        // 贴图已经关掉：文件不能留在贴图目录里
                         _ = store.deleteFile(at: url)
                     }
                 }
@@ -268,7 +372,8 @@ public final class PinBoard {
     private func remove(_ pin: PinWindowController) {
         pins.removeAll { $0 === pin }
         undeletedRecords.removeAll { $0.id == pin.persistenceID }
-        guard let url = pin.ownedFileURL, store.isManagedFile(url) else {
+        pendingPlans.removeValue(forKey: pin.persistenceID)
+        guard let url = pin.plannedFileURL ?? pin.ownedFileURL, store.isManagedFile(url) else {
             persistNow()
             return
         }
@@ -280,10 +385,13 @@ public final class PinBoard {
             persistNow()
         case .deferred:
             protectedURLs.insert(url)
+            // 在途复制 / 保存还没结束：强持有贴图，否则它先析构后删除永远不执行
+            pendingDeletions[url] = pin
             let leftover = persistedRecord(for: pin, fileURL: url, hidden: true)
             pin.onOwnedFileDeleted = { [weak self, weak pin] file, succeeded in
                 pin?.onOwnedFileDeleted = nil
                 guard let self else { return }
+                self.pendingDeletions.removeValue(forKey: file)
                 self.protectedURLs.remove(file)
                 if !succeeded {
                     self.rememberUndeleted(leftover)
@@ -317,16 +425,18 @@ public final class PinBoard {
         )
     }
 
-    private func persistNow() {
+    /// 写回清单。返回是否真的写成功：文案要据此说明记录是否已从清单移除。
+    @discardableResult
+    private func persistNow() -> Bool {
         persistWork?.cancel()
         persistWork = nil
-        guard !isPersistingSuppressed else { return }
+        guard !isPersistingSuppressed else { return false }
         guard store.canOverwriteManifest else {
             notifyPersistFailure()
-            return
+            return false
         }
         var records: [PersistedPin] = pins.compactMap { pin in
-            guard let window = pin.window, let fileURL = pin.ownedFileURL else { return nil }
+            guard let window = pin.window, let fileURL = pin.plannedFileURL ?? pin.ownedFileURL else { return nil }
             return persistedRecord(for: pin, fileURL: fileURL, hidden: !window.isVisible)
         }
         for leftover in undeletedRecords + unrestoredRecords where !records.contains(where: { $0.id == leftover.id }) {
@@ -334,8 +444,10 @@ public final class PinBoard {
         }
         do {
             try store.saveRecords(records)
+            return true
         } catch {
             notifyPersistFailure()
+            return false
         }
     }
 
@@ -349,7 +461,7 @@ public final class PinBoard {
     }
 
     private func referencedNames(also records: [PersistedPin] = []) -> Set<String> {
-        var names = Set(pins.compactMap { $0.ownedFileURL?.lastPathComponent })
+        var names = Set(pins.compactMap { ($0.plannedFileURL ?? $0.ownedFileURL)?.lastPathComponent })
         names.formUnion(undeletedRecords.map(\.fileName))
         names.formUnion(unrestoredRecords.map(\.fileName))
         names.formUnion(records.map(\.fileName))

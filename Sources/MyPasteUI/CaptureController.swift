@@ -1,6 +1,12 @@
 import AppKit
 import MyPasteCore
 
+/// CaptureResult 里带 NSScreen，不能直接进 @Sendable 闭包
+private final class CaptureResultBox: @unchecked Sendable {
+    let result: CaptureResult
+    init(_ result: CaptureResult) { self.result = result }
+}
+
 @MainActor
 public final class CaptureController {
     private enum CaptureState {
@@ -165,15 +171,7 @@ public final class CaptureController {
                 },
                 onPin: { [weak self] result in
                     guard let self else { return }
-                    self.pinBoard?.present(
-                        image: result.image,
-                        at: result.screenRect,
-                        screen: result.screen,
-                        scale: result.scale
-                    )
-                    self.archive(result, autoSave: true)
-                    self.playSound()
-                    AppNotice.show(title: "已贴图", duration: 1.8, dedupe: false)
+                    self.presentPin(result)
                 },
                 onSaved: { [weak self] result, url in
                     guard let self else { return }
@@ -248,6 +246,50 @@ public final class CaptureController {
         alert.runModal()
     }
 
+    /// 贴图与历史库复用同一份 PNG：整图只编码一次。
+    /// 贴图窗口先出现（不等整图编码，5K 屏编码要 0.4~1.5s），
+    /// 编码在后台完成后再回填贴图文件，历史库复用同一份字节。
+    func presentPin(_ result: CaptureResult) {
+        let pin = pinBoard?.present(
+            image: result.image,
+            at: result.screenRect,
+            screen: result.screen,
+            scale: result.scale,
+            waitsForHostPNG: true
+        )
+        playSound()
+        AppNotice.show(title: "已贴图", duration: 1.8, dedupe: false)
+
+        if let png = result.reusablePNGData {
+            finishPin(result, pin: pin, pngData: png)
+            return
+        }
+        let image = result.image
+        let box = CaptureResultBox(result)
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            PinEncodeCounter.increment("capture")
+            guard let png = ImageExporter.pngData(image) else {
+                DispatchQueue.main.async {
+                    self?.presentArchiveError(ImageExporter.ExportError.encodingFailed)
+                }
+                return
+            }
+            DispatchQueue.main.async {
+                self?.finishPin(box.result, pin: pin, pngData: png)
+            }
+        }
+    }
+
+    private func finishPin(_ result: CaptureResult, pin: PinWindowController?, pngData: Data) {
+        var result = result
+        // 同一份字节既进贴图文件也进历史库：不再各编码一次
+        result.encoded = EncodedCapture(data: pngData, fileExtension: "png")
+        if let pin {
+            pinBoard?.attachEncodedPNG(pin, pngData: pngData)
+        }
+        archive(result, autoSave: true)
+    }
+
     private func archive(
         _ result: CaptureResult,
         autoSave: Bool
@@ -272,6 +314,7 @@ public final class CaptureController {
             if let reusablePNG {
                 png = reusablePNG
             } else {
+                PinEncodeCounter.increment("capture")
                 guard let encoded = ImageExporter.pngData(image) else {
                     DispatchQueue.main.async {
                         self?.presentArchiveError(ImageExporter.ExportError.encodingFailed)

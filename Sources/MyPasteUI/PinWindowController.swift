@@ -33,12 +33,15 @@ final class PinContentView: NSView {
     private var isHovering = false
     private var dragState: PinDragState = .none
     private var trackingAreaRef: NSTrackingArea?
-    private var hudText: String?
+    /// HUD 文案：画在已隐藏的视图上等于没有反馈
+    private(set) var hudText: String?
     private var hudWorkItem: DispatchWorkItem?
     // 连续缩放期间不重绘整图，由 WindowServer 拉伸已有 backing store
     fileprivate var isInteractivelyResizing = false
     private var highQualityRedraw: DispatchWorkItem?
     private(set) var alwaysOnTop = true
+    /// 隐藏贴图的可见反馈：默认走应用级提示条，测试可替换
+    var hideFeedback: ((String, String) -> Void)?
 
     private let handleSize: CGFloat = 7
     private let handleHitSlop: CGFloat = 9
@@ -50,6 +53,9 @@ final class PinContentView: NSView {
         wantsLayer = true
         layer?.cornerRadius = 4
         layer?.masksToBounds = false
+        hideFeedback = { title, detail in
+            AppNotice.show(title: title, detail: detail, duration: 2.5, dedupe: false)
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -579,9 +585,10 @@ final class PinContentView: NSView {
         if let controller { controller.onGeometryChanged?(controller) }
     }
 
-    @objc private func hidePin() {
+    @objc func hidePin() {
+        // 窗口随即 orderOut，画在视图上的 HUD 用户看不到：反馈走应用级提示条
+        hideFeedback?("贴图已隐藏", "可从菜单栏「显示全部贴图」恢复。")
         onHide?()
-        flash("已隐藏，可在菜单栏“显示全部贴图”中恢复")
     }
 
     @objc func closePin() {
@@ -625,6 +632,8 @@ public final class PinWindowController: NSWindowController, NSWindowDelegate {
     public let originalText: String?
     let persistenceID: UUID
     var ownedFileURL: URL? { content.backing.ownedFileURL }
+    /// 贴图文件的最终落点：清单先写，文件内容随后落盘
+    var plannedFileURL: URL? { content.backing.plannedFileURL }
     var isAlwaysOnTop: Bool { content.alwaysOnTop }
     /// 调试 / 测试用：连续缩放期间不做高质量整图重绘
     var isInteractivelyResizing: Bool { content.isInteractivelyResizing }
@@ -663,6 +672,7 @@ public final class PinWindowController: NSWindowController, NSWindowDelegate {
         frame: CGRect,
         originalText: String?,
         originalFileURL: URL? = nil,
+        plannedFileURL: URL? = nil,
         persistenceID: UUID = UUID(),
         initialDisplaySize: CGSize? = nil
     ) {
@@ -671,7 +681,8 @@ public final class PinWindowController: NSWindowController, NSWindowDelegate {
             image: image,
             pointSize: frame.size,
             backingScale: panel.backingScaleFactor,
-            originalFileURL: originalFileURL
+            originalFileURL: originalFileURL,
+            plannedFileURL: plannedFileURL
         )
         self.init(
             panel: panel,

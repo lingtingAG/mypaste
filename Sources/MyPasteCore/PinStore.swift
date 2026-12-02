@@ -43,9 +43,58 @@ public enum PinManifestLoad: Equatable, Sendable {
     case corrupted
 }
 
+/// 测试用：统计 PNG 整图编码次数。
+/// 贴图文件与历史库必须复用同一份字节：5K 屏整图二次编码要 0.4~1.5s。
+/// 计数只在 debug 构建里做，发布版不留锁与字典开销。
+public enum PinEncodeCounter {
+    #if DEBUG
+    private static let lock = NSLock()
+    private static var counts: [String: Int] = [:]
+    #endif
+
+    public static func increment(_ label: String) {
+        #if DEBUG
+        lock.lock()
+        counts[label, default: 0] += 1
+        lock.unlock()
+        #endif
+    }
+
+    public static func count(_ label: String) -> Int {
+        #if DEBUG
+        lock.lock()
+        defer { lock.unlock() }
+        return counts[label] ?? 0
+        #else
+        return 0
+        #endif
+    }
+
+    public static func total() -> Int {
+        #if DEBUG
+        lock.lock()
+        defer { lock.unlock() }
+        return counts.values.reduce(0, +)
+        #else
+        return 0
+        #endif
+    }
+
+    public static func reset() {
+        #if DEBUG
+        lock.lock()
+        counts.removeAll()
+        lock.unlock()
+        #endif
+    }
+}
+
 public final class PinStore: @unchecked Sendable {
     public static let shared = PinStore()
     public static let currentSchemaVersion = 1
+
+    /// 贴图文件名：纯基名，清单里只允许这种名字
+    public static func makeFileName() -> String { "\(UUID().uuidString).png" }
 
     public let rootURL: URL
     public let manifestURL: URL
@@ -77,40 +126,33 @@ public final class PinStore: @unchecked Sendable {
     /// 从历史文件 clone/硬链接，或把内存图写成贴图目录里的独立 PNG。
     /// 能 clone/硬链接时不预读整份源文件。
     public func adopt(image: CGImage, sourceURL: URL? = nil) throws -> URL {
-        let id = UUID()
-        let destination = rootURL.appendingPathComponent("\(id.uuidString).png")
-        try SecureFileWriter.ensurePrivateDirectory(at: rootURL)
-        if let sourceURL, FileManager.default.fileExists(atPath: sourceURL.path) {
-            if SpaceSavingWriter.cloneOrLink(from: sourceURL, to: destination) {
-                return destination
-            }
-            let data = (try? Data(contentsOf: sourceURL)) ?? ImageExporter.pngData(image) ?? Data()
-            guard !data.isEmpty else { throw ImageExporter.ExportError.encodingFailed }
-            try SecureFileWriter.write(data, to: destination)
-            return destination
-        }
-        guard let png = ImageExporter.pngData(image) else {
-            throw ImageExporter.ExportError.encodingFailed
-        }
-        try SecureFileWriter.write(png, to: destination)
-        return destination
+        try writePinFile(named: Self.makeFileName(), image: image, sourceURL: sourceURL)
+    }
+
+    /// 落盘贴图文件：pngData 优先（复用调用方已编码的字节，截图路径只编码一次），
+    /// 其次克隆源文件，最后才编码内存原图。
+    ///
+    /// 整图编码与落盘**不**排在清单队列后面：5K 屏写盘约 0.4~1.5s，
+    /// 主线程的 `saveRecords` / `deleteFile` 跟着排队就会卡住界面。
+    /// 清单本身的读写仍在串行队列里，贴图文件名是唯一 UUID，不会互相覆盖。
+    @discardableResult
+    public func writePinFile(
+        named fileName: String,
+        pngData: Data? = nil,
+        image: CGImage? = nil,
+        sourceURL: URL? = nil
+    ) throws -> URL {
+        try writePinFileDirect(named: fileName, pngData: pngData, image: image, sourceURL: sourceURL)
     }
 
     /// 只删除贴图目录内的文件。成功或文件已不存在返回 true；失败且文件仍在返回 false。
     @discardableResult
     public func deleteFile(at url: URL) -> Bool {
-        guard isManagedFile(url) else { return false }
-        if testingDeleteShouldFail, FileManager.default.fileExists(atPath: url.path) {
-            return false
-        }
-        do {
-            try FileManager.default.removeItem(at: url)
-            return true
-        } catch {
-            if !FileManager.default.fileExists(atPath: url.path) {
-                return true
+        queue.sync {
+            if testingDeleteShouldFail, FileManager.default.fileExists(atPath: url.path) {
+                return false
             }
-            return false
+            return deleteFileOnQueue(url)
         }
     }
 
@@ -178,6 +220,7 @@ public final class PinStore: @unchecked Sendable {
 
     public enum PinStoreError: Error, Equatable {
         case manifestCorrupted
+        case invalidFileName
     }
 
     private func loadManifestOnQueue() -> PinManifestLoad {
@@ -203,12 +246,17 @@ public final class PinStore: @unchecked Sendable {
         }
         // 旧版曾直接写成数组的兼容：当作 v1 记录列表
         let rawPins: [Any]
+        var schemaVersion = 1
         if let array = object as? [Any] {
             rawPins = array
         } else if let json = object as? [String: Any] {
-            if let version = json["schemaVersion"] as? Int, version > Self.currentSchemaVersion {
-                allowManifestOverwrite = false
-                return .corrupted
+            if let version = json["schemaVersion"] as? Int {
+                // 更高版本是新版写出的清单：不认识就不能覆盖
+                guard version <= Self.currentSchemaVersion else {
+                    allowManifestOverwrite = false
+                    return .corrupted
+                }
+                schemaVersion = version
             }
             guard let pins = json["pins"] as? [Any] else {
                 allowManifestOverwrite = false
@@ -224,15 +272,28 @@ public final class PinStore: @unchecked Sendable {
         var pins: [PersistedPin] = []
         var failed = 0
         for item in rawPins {
-            guard JSONSerialization.isValidJSONObject(item),
-                  let itemData = try? JSONSerialization.data(withJSONObject: item),
-                  let record = try? decoder.decode(Record.self, from: itemData)
+            guard JSONSerialization.isValidJSONObject(item) else {
+                failed += 1
+                continue
+            }
+            // 低版本清单先补齐后来新增的字段，再按当前版本解码
+            let payload = schemaVersion < Self.currentSchemaVersion
+                ? Self.upgradeLegacyItem(item)
+                : item
+            guard let payloadData = try? JSONSerialization.data(withJSONObject: payload),
+                  let record = try? decoder.decode(Record.self, from: payloadData)
             else {
                 failed += 1
                 continue
             }
+            // fileName 必须是纯基名：越界路径既不读取也不删除。
+            // 这类记录是垃圾数据，不算「部分损坏」：清单保持可写，
+            // 否则一条坏路径就会让贴图从此永久不再落盘。
+            guard let fileURL = fileURL(forFileName: record.fileName) else {
+                continue
+            }
             var pin = record.makePin()
-            pin.fileURL = rootURL.appendingPathComponent(record.fileName)
+            pin.fileURL = fileURL
             pins.append(pin)
         }
         if failed == 0 {
@@ -242,6 +303,32 @@ public final class PinStore: @unchecked Sendable {
         // 部分记录可读：恢复可用项，但禁止直接覆盖，以免丢掉仍能抢救的原始字节。
         allowManifestOverwrite = false
         return .partial(pins)
+    }
+
+    /// 低版本清单补齐后来新增的字段：旧记录不该因为缺字段整条报废
+    private static func upgradeLegacyItem(_ item: Any) -> Any {
+        guard var dict = item as? [String: Any] else { return item }
+        if dict["frame"] == nil { dict["frame"] = [] }
+        if dict["alpha"] == nil { dict["alpha"] = 1 }
+        if dict["alwaysOnTop"] == nil { dict["alwaysOnTop"] = true }
+        if dict["initialDisplaySize"] == nil { dict["initialDisplaySize"] = [] }
+        if dict["isHidden"] == nil { dict["isHidden"] = false }
+        return dict
+    }
+
+    /// 清单里的 fileName 必须是纯基名，解析后仍要留在贴图目录内
+    private func fileURL(forFileName fileName: String) -> URL? {
+        guard Self.isValidFileName(fileName) else { return nil }
+        let url = rootURL.appendingPathComponent(fileName).standardizedFileURL
+        guard isManagedFile(url) else { return nil }
+        return url
+    }
+
+    /// 纯基名：不含路径分隔符，也不是 "." / ".."
+    static func isValidFileName(_ fileName: String) -> Bool {
+        guard !fileName.isEmpty, fileName != ".", fileName != ".." else { return false }
+        guard !fileName.contains("/"), !fileName.contains("\\") else { return false }
+        return fileName == URL(fileURLWithPath: fileName).lastPathComponent
     }
 
     private static func isBlankManifest(_ data: Data) -> Bool {
@@ -257,6 +344,41 @@ public final class PinStore: @unchecked Sendable {
         } catch {
             return !FileManager.default.fileExists(atPath: url.path)
         }
+    }
+
+    private func writePinFileDirect(
+        named fileName: String,
+        pngData: Data?,
+        image: CGImage?,
+        sourceURL: URL?
+    ) throws -> URL {
+        guard Self.isValidFileName(fileName) else { throw PinStoreError.invalidFileName }
+        let destination = rootURL.appendingPathComponent(fileName)
+        try SecureFileWriter.ensurePrivateDirectory(at: rootURL)
+        if let pngData, !pngData.isEmpty {
+            try SecureFileWriter.write(pngData, to: destination)
+            return destination
+        }
+        if let sourceURL, FileManager.default.fileExists(atPath: sourceURL.path) {
+            if SpaceSavingWriter.cloneOrLink(from: sourceURL, to: destination) {
+                return destination
+            }
+            let data = (try? Data(contentsOf: sourceURL)) ?? image.flatMap(Self.encodePNG) ?? Data()
+            guard !data.isEmpty else { throw ImageExporter.ExportError.encodingFailed }
+            try SecureFileWriter.write(data, to: destination)
+            return destination
+        }
+        guard let image, let png = Self.encodePNG(image) else {
+            throw ImageExporter.ExportError.encodingFailed
+        }
+        try SecureFileWriter.write(png, to: destination)
+        return destination
+    }
+
+    /// 整图编码的唯一入口：计数用于回归测试锁定“只编码一次”
+    private static func encodePNG(_ image: CGImage) -> Data? {
+        PinEncodeCounter.increment("pinStore")
+        return ImageExporter.pngData(image)
     }
 
     private struct Payload: Codable {
@@ -283,6 +405,21 @@ public final class PinStore: @unchecked Sendable {
             originalText = pin.originalText
             initialDisplaySize = [pin.initialDisplaySize.width, pin.initialDisplaySize.height]
             isHidden = pin.isHidden
+        }
+
+        /// 旧清单可能缺少后来新增的字段：缺字段按默认值解释，
+        /// 不能因为一条旧记录就让整份清单永久不可写。
+        /// id / fileName 是识别贴图所必需的，缺失或非法时整条失败。
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            id = try container.decode(UUID.self, forKey: .id)
+            fileName = try container.decode(String.self, forKey: .fileName)
+            frame = (try? container.decode([Double].self, forKey: .frame)) ?? []
+            alpha = (try? container.decode(Double.self, forKey: .alpha)) ?? 1
+            alwaysOnTop = (try? container.decode(Bool.self, forKey: .alwaysOnTop)) ?? true
+            originalText = try? container.decode(String.self, forKey: .originalText)
+            initialDisplaySize = (try? container.decode([Double].self, forKey: .initialDisplaySize)) ?? []
+            isHidden = (try? container.decode(Bool.self, forKey: .isHidden)) ?? false
         }
 
         func makePin() -> PersistedPin {

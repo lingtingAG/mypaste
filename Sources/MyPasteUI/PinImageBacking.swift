@@ -8,6 +8,8 @@ import MyPasteCore
 final class PinImageBacking {
     private var originalImage: CGImage?
     private var originalFileURL: URL?
+    /// 贴图文件的最终落点：清单先写，文件内容随后落盘
+    private(set) var plannedFileURL: URL?
     private var displayImage: CGImage?
     private var displayRequestID: UInt64 = 0
     private var originalUses = 0
@@ -36,12 +38,31 @@ final class PinImageBacking {
     /// 测试用：异步解码前睡眠，便于制造过期请求。
     static var testingDecodeDelay: TimeInterval = 0
 
-    init(image: CGImage, pointSize: CGSize, backingScale: CGFloat, originalFileURL: URL? = nil) {
+    private static let probeLock = NSLock()
+    private static var lastThumbnailMaxPixelSize = 0
+
+    /// 测试用：最近一次显示位图解码请求的目标边长（像素）。
+    /// 它等于显示尺寸而不是原图尺寸，才能证明没有整图解码。
+    static var testingLastThumbnailMaxPixelSize: Int {
+        probeLock.lock()
+        defer { probeLock.unlock() }
+        return lastThumbnailMaxPixelSize
+    }
+
+    init(
+        image: CGImage,
+        pointSize: CGSize,
+        backingScale: CGFloat,
+        originalFileURL: URL? = nil,
+        plannedFileURL: URL? = nil
+    ) {
         self.originalPixelSize = CGSize(width: image.width, height: image.height)
         self.originalFileURL = originalFileURL
+        self.plannedFileURL = plannedFileURL ?? originalFileURL
         if originalFileURL == nil {
             originalImage = image
         }
+        // 首帧必须立即可用：这里同步生成显示位图，后续重建才走后台
         rebuildDisplay(from: image, pointSize: pointSize, backingScale: backingScale)
     }
 
@@ -49,6 +70,7 @@ final class PinImageBacking {
     init(fileURL: URL, pixelSize: CGSize, pointSize: CGSize, backingScale: CGFloat) {
         self.originalPixelSize = pixelSize
         self.originalFileURL = fileURL
+        self.plannedFileURL = fileURL
         rebuildDisplay(pointSize: pointSize, backingScale: backingScale)
     }
 
@@ -66,13 +88,28 @@ final class PinImageBacking {
     func rebuildDisplay(pointSize: CGSize, backingScale: CGFloat, completion: (() -> Void)? = nil) {
         displayRequestID &+= 1
         let request = displayRequestID
-        if let source = originalImage {
-            rebuildDisplay(from: source, pointSize: pointSize, backingScale: backingScale)
-            completion?()
-            return
-        }
         let width = Self.pixelDimension(pointSize.width, scale: backingScale)
         let height = Self.pixelDimension(pointSize.height, scale: backingScale)
+        if let source = originalImage {
+            if source.width == width, source.height == height {
+                displayImage = source
+                completion?()
+                return
+            }
+            // 内存原图整图重采样很贵（5K 约 30~80ms）：放后台，别卡住主线程
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let resized = Self.resized(source, width: width, height: height) ?? source
+                DispatchQueue.main.async {
+                    guard let self, self.displayRequestID == request else {
+                        completion?()
+                        return
+                    }
+                    self.displayImage = resized
+                    completion?()
+                }
+            }
+            return
+        }
         if let displayImage, displayImage.width == width, displayImage.height == height {
             completion?()
             return
@@ -87,14 +124,14 @@ final class PinImageBacking {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let delay = Self.testingDecodeDelay
             if delay > 0 { Thread.sleep(forTimeInterval: delay) }
-            let loaded = Self.decode(url)
+            let loaded = Self.decodeDisplayImage(url, width: width, height: height)
             DispatchQueue.main.async {
                 guard let self, self.displayRequestID == request else {
                     completion?()
                     return
                 }
                 if let loaded {
-                    self.rebuildDisplay(from: loaded, pointSize: pointSize, backingScale: backingScale)
+                    self.displayImage = loaded
                 }
                 completion?()
             }
@@ -130,13 +167,14 @@ final class PinImageBacking {
             return
         }
         retainOriginalAccess()
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        // 强持有自身：贴图先析构时延迟删除就永远触发不了，文件会残留到下次启动清扫
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
             let delay = Self.testingDecodeDelay
             if delay > 0 { Thread.sleep(forTimeInterval: delay) }
             let loaded = Self.decode(url)
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [self] in
                 body(loaded)
-                self?.releaseOriginalAccess()
+                self.releaseOriginalAccess()
             }
         }
     }
@@ -205,6 +243,30 @@ final class PinImageBacking {
     static func decode(_ url: URL) -> CGImage? {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         return CGImageSourceCreateImageAtIndex(source, 0, nil)
+    }
+
+    /// 显示位图直接按目标像素解出来：整图解码在 5K 截图上要几十 MB，
+    /// 恢复多张贴图时内存尖峰明显。
+    private static func decodeDisplayImage(_ url: URL, width: Int, height: Int) -> CGImage? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        guard let thumbnail = decodeThumbnail(source, maxPixel: max(width, height)) else {
+            return nil
+        }
+        // 缩略图按原比例缩放，尺寸与目标不一致时再对齐到显示尺寸
+        if thumbnail.width == width, thumbnail.height == height { return thumbnail }
+        return resized(thumbnail, width: width, height: height) ?? thumbnail
+    }
+
+    /// 按目标边长解缩略图：目标边长写入测试探针，用来证明没有整图解码
+    private static func decodeThumbnail(_ source: CGImageSource, maxPixel: Int) -> CGImage? {
+        probeLock.lock()
+        lastThumbnailMaxPixelSize = maxPixel
+        probeLock.unlock()
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
 
     private static func resized(_ image: CGImage, width: Int, height: Int) -> CGImage? {
