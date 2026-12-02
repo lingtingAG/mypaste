@@ -240,13 +240,20 @@ public enum AnnotationRenderer {
 
     private static func drawText(_ string: String, origin: CGPoint, fontSize: CGFloat, color: RGBAColor, wrapWidth: CGFloat?, in context: CGContext) {
         guard !string.isEmpty else { return }
-        let rect = TextMetrics.textRect(origin: origin, string: string, fontSize: fontSize, wrapWidth: wrapWidth)
         let font = TextMetrics.font(size: fontSize)
         let attributes: [NSAttributedString.Key: Any] = [
             .font: font,
             .foregroundColor: color.nsColor,
         ]
+        // 只排版一次：尺寸与绘制共用同一批行，避免每帧重复 typesetting
         let lines = TextMetrics.wrappedLines(string, fontSize: fontSize, wrapWidth: wrapWidth)
+        let size = TextMetrics.textSize(lines: lines, fontSize: fontSize, wrapWidth: wrapWidth)
+        let rect = CGRect(
+            x: origin.x,
+            y: origin.y,
+            width: size.width + TextMetrics.padding.width * 2,
+            height: size.height + TextMetrics.padding.height * 2
+        )
         let step = TextMetrics.lineHeight(for: font, fontSize: fontSize)
         var baseline = rect.minY + TextMetrics.padding.height + font.ascender
         for line in lines {
@@ -414,8 +421,8 @@ public enum AnnotationRenderer {
             .cropped(to: CGRect(x: 0, y: 0, width: crop.width, height: crop.height)) as CIImage?
         else { return nil }
         ciContextLock.lock()
+        defer { ciContextLock.unlock() }
         let blurred = ciContext.createCGImage(output, from: CGRect(x: 0, y: 0, width: crop.width, height: crop.height))
-        ciContextLock.unlock()
         guard let blurred else { return nil }
 
         let clippedLocal = Geometry.pointRect(for: clipped, scale: scale)

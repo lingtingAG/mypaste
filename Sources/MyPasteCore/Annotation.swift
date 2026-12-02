@@ -73,12 +73,18 @@ public enum TextMetrics {
 
     public static func textSize(_ string: String, fontSize: CGFloat, wrapWidth: CGFloat? = nil) -> CGSize {
         guard !string.isEmpty else { return CGSize(width: 1, height: fontSize) }
+        let lines = wrappedLines(string, fontSize: fontSize, wrapWidth: wrapWidth)
+        return textSize(lines: lines, fontSize: fontSize, wrapWidth: wrapWidth)
+    }
+
+    /// 已排好版的行 → 尺寸。与 `textSize(_:fontSize:wrapWidth:)` 同口径，
+    /// 让调用方只排版一次（绘制每帧都走，避免重复 typesetting）。
+    public static func textSize(lines: [String], fontSize: CGFloat, wrapWidth: CGFloat?) -> CGSize {
         let font = font(size: fontSize)
         let attributes: [NSAttributedString.Key: Any] = [.font: font]
-        let lines = wrappedLines(string, fontSize: fontSize, wrapWidth: wrapWidth)
         let step = lineHeight(for: font, fontSize: fontSize)
-        if wrapWidth == nil, lines.count == 1, !string.contains(where: \.isNewline) {
-            let measured = (string as NSString).size(withAttributes: attributes)
+        if wrapWidth == nil, lines.count == 1, let line = lines.first {
+            let measured = (line as NSString).size(withAttributes: attributes)
             return CGSize(width: ceil(measured.width), height: ceil(max(measured.height, fontSize)))
         }
         var width: CGFloat = 1
@@ -228,6 +234,22 @@ public struct Annotation: Identifiable, Equatable, Sendable {
         }
     }
 
+    /// 选中用命中：未填充的矩形 / 椭圆只有描边处才算命中。
+    /// 填充形状、马赛克、模糊是实心区域，仍按整块命中。
+    /// 否则后画的透明框会抢走内部标注的点击（框内的箭头反而永远选不中）。
+    public func hitTestForSelection(_ point: CGPoint, tolerance: CGFloat = 6) -> Bool {
+        switch kind {
+        case let .rectangle(rect):
+            guard !filled else { return rect.insetBy(dx: -tolerance, dy: -tolerance).contains(point) }
+            return Geometry.distanceToRectOutline(point, rect: rect) <= tolerance + lineWidth / 2
+        case let .ellipse(rect):
+            guard !filled else { return rect.insetBy(dx: -tolerance, dy: -tolerance).contains(point) }
+            return Geometry.distanceToEllipseOutline(point, rect: rect) <= tolerance + lineWidth / 2
+        default:
+            return hitTest(point, tolerance: tolerance)
+        }
+    }
+
     public static func numberRadius(lineWidth: CGFloat) -> CGFloat {
         max(11, 7 + lineWidth * 2.1)
     }
@@ -281,32 +303,60 @@ public struct Annotation: Identifiable, Equatable, Sendable {
     public func mapped(from oldBounds: CGRect, to newBounds: CGRect) -> Annotation {
         let sx = newBounds.width / max(oldBounds.width, 0.001)
         let sy = newBounds.height / max(oldBounds.height, 0.001)
+        let originalTextOrigin: CGPoint? = {
+            if case let .text(origin, _, _, _) = kind { return origin }
+            return nil
+        }()
         var result = mapped { point in
             CGPoint(
                 x: newBounds.minX + (point.x - oldBounds.minX) * sx,
                 y: newBounds.minY + (point.y - oldBounds.minY) * sy
             )
         }
-        if case let .text(origin, string, fontSize, wrapWidth) = result.kind {
+        if let originalTextOrigin, case let .text(_, string, fontSize, wrapWidth) = result.kind {
+            // 文字：字号随纵向比例缩放；折行宽度只随横向比例变化。
+            // 纵向放大不重新判断折行，否则单词会被撕成多行（字号变大但盒宽没变）。
             let scaled = TextMetrics.clampedFontSize(fontSize * sy)
-            let baseline = wrapWidth ?? TextMetrics.textSize(string, fontSize: fontSize).width
-            let layoutWidth = max(8, baseline * sx)
-            let stored = TextMetrics.wrapWidthIfNeeded(string, fontSize: scaled, layoutWidth: layoutWidth)
-            if stored == nil, wrapWidth == nil, abs(scaled - fontSize) < 0.01 {
-                return self
+            let candidate: CGFloat?
+            if let wrapWidth {
+                candidate = max(8, wrapWidth * sx)
+            } else if sx < 1 {
+                // 收窄到装不下才折行；拉宽不改变单行文字的几何
+                candidate = max(8, newBounds.width - TextMetrics.padding.width * 2)
+            } else {
+                candidate = nil
             }
-            result.kind = .text(origin: origin, string: string, fontSize: scaled, wrapWidth: stored)
+            let stored = candidate.flatMap {
+                TextMetrics.wrapWidthIfNeeded(string, fontSize: scaled, layoutWidth: $0)
+            }
+            // 原点只按盒子位移平移，不随比例缩放：
+            // 左侧手柄要带着文字一起走，右侧手柄则保持原位。
+            let moved = CGPoint(
+                x: originalTextOrigin.x + (newBounds.minX - oldBounds.minX),
+                y: originalTextOrigin.y + (newBounds.minY - oldBounds.minY)
+            )
+            result.kind = .text(origin: moved, string: string, fontSize: scaled, wrapWidth: stored)
         }
         return result
     }
 
+    /// 限制在选区内。比选区宽 / 高时锚定最小边：
+    /// 否则右边界规则会把标注反向推出选区（文字整段落到选区外，导出时被裁掉）。
     public func clamped(to selectionSize: CGSize) -> Annotation {
         let box = contentBounds
         var delta = CGPoint.zero
-        if box.minX < 0 { delta.x = -box.minX }
-        if box.minY < 0 { delta.y = -box.minY }
-        if box.maxX + delta.x > selectionSize.width { delta.x = selectionSize.width - box.maxX }
-        if box.maxY + delta.y > selectionSize.height { delta.y = selectionSize.height - box.maxY }
+        if box.width > selectionSize.width {
+            delta.x = -box.minX
+        } else {
+            if box.minX < 0 { delta.x = -box.minX }
+            if box.maxX + delta.x > selectionSize.width { delta.x = selectionSize.width - box.maxX }
+        }
+        if box.height > selectionSize.height {
+            delta.y = -box.minY
+        } else {
+            if box.minY < 0 { delta.y = -box.minY }
+            if box.maxY + delta.y > selectionSize.height { delta.y = selectionSize.height - box.maxY }
+        }
         if delta == .zero { return self }
         return translated(by: delta)
     }

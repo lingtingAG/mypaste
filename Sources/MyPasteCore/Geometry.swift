@@ -169,6 +169,37 @@ public enum Geometry {
         return hypot(point.x - projection.x, point.y - projection.y)
     }
 
+    /// 点到矩形描边的距离：点在矩形内时取到最近边的距离，在外部时取到矩形的距离。
+    public static func distanceToRectOutline(_ point: CGPoint, rect: CGRect) -> CGFloat {
+        let clamped = clampedPoint(point, to: rect)
+        let dx = point.x - clamped.x
+        let dy = point.y - clamped.y
+        if dx != 0 || dy != 0 { return hypot(dx, dy) }
+        return min(
+            point.x - rect.minX,
+            rect.maxX - point.x,
+            point.y - rect.minY,
+            rect.maxY - point.y
+        )
+    }
+
+    /// 点到椭圆描边的距离：归一化到单位圆求 |r-1|，再按该方向上的曲率半径还原成点距。
+    /// 用折线采样会在超大椭圆上低估命中带宽，这里的换算对任意尺寸都稳定。
+    public static func distanceToEllipseOutline(_ point: CGPoint, rect: CGRect) -> CGFloat {
+        let rx = rect.width / 2
+        let ry = rect.height / 2
+        guard rx > 0, ry > 0 else { return .greatestFiniteMagnitude }
+        let nx = (point.x - rect.midX) / rx
+        let ny = (point.y - rect.midY) / ry
+        let r = hypot(nx, ny)
+        guard r > 0 else { return min(rx, ry) }
+        let ux = nx / r
+        let uy = ny / r
+        // 该方向上的曲率半径：长轴端点取 rx、短轴端点取 ry，中间平滑过渡
+        let curvatureRadius = (rx * ry) / max(1e-6, hypot(ry * ux, rx * uy))
+        return abs(r - 1) * curvatureRadius
+    }
+
     public static func distance(from point: CGPoint, toPolyline points: [CGPoint]) -> CGFloat {
         guard let first = points.first else { return .greatestFiniteMagnitude }
         if points.count == 1 { return hypot(point.x - first.x, point.y - first.y) }
