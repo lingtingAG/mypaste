@@ -17,6 +17,14 @@ extension SelectionCanvasView {
         return annotations.firstIndex { $0.id == selectedAnnotationID }
     }
 
+    /// 样式改动（颜色 / 线宽 / 填充 / 字号）只作用于「移动工具下选中的标注」。
+    /// 绘制工具里改样式是给下一笔用的：画完会自动选中上一笔，
+    /// 若无此约束，改一次颜色会把刚画完的形状一起改掉。
+    var styleTargetIndex: Int? {
+        guard tool == .move else { return nil }
+        return selectedAnnotationIndex
+    }
+
     var selectedTextAnnotation: Annotation? {
         guard let selected = selectedAnnotation, selected.isText else { return nil }
         return selected
@@ -28,19 +36,6 @@ extension SelectionCanvasView {
             return fontSize
         }
         return currentFontSize
-    }
-
-    var isTextContext: Bool {
-        tool == .text || textEditingBox != nil || selectedTextAnnotation != nil
-    }
-
-    func textAnnotation(at point: CGPoint) -> Annotation? {
-        guard let selection else { return nil }
-        let local = CGPoint(x: point.x - selection.minX, y: point.y - selection.minY)
-        return annotations.reversed().first { annotation in
-            guard case .text(_, _, _, _) = annotation.kind else { return false }
-            return annotation.hitTest(local, tolerance: 4)
-        }
     }
 
     func beginTextEditing(
@@ -79,7 +74,8 @@ extension SelectionCanvasView {
         let maxWidth: CGFloat
         if let existingWrapWidth, existingWrapWidth > 40 {
             preferredWidth = existingWrapWidth + TextMetrics.padding.width * 2
-            maxWidth = preferredWidth
+            // 折行宽度随缩放累积后可能远大于选区：输入框宽度要封顶，不能撑到接近整屏
+            maxWidth = min(preferredWidth, selection.width)
         } else {
             preferredWidth = max(252, measuredWidth + 54)
             maxWidth = max(preferredWidth, selection.width - 2)
@@ -232,13 +228,10 @@ extension SelectionCanvasView {
         if let box = textEditingBox {
             box.updateColor(color)
             box.focusField()
-        } else if let selectedAnnotationID,
-                  let index = annotations.firstIndex(where: { $0.id == selectedAnnotationID }) {
-            if annotations[index].color != color {
-                pushUndoSnapshot()
-                annotations[index].color = color
-                needsDisplay = true
-            }
+        } else if let index = styleTargetIndex, annotations[index].color != color {
+            pushUndoSnapshot()
+            annotations[index].color = color
+            needsDisplay = true
         }
         updateToolbarState()
         updateCursor(at: pointerLocation())
@@ -253,8 +246,7 @@ extension SelectionCanvasView {
             box.frame.origin = constrainTextEditorOrigin(box.frame.origin, size: box.frame.size)
             updateTextEditorCapacity(box)
             box.focusField()
-        } else if let selectedAnnotationID,
-                  let index = annotations.firstIndex(where: { $0.id == selectedAnnotationID }),
+        } else if let index = styleTargetIndex,
                   case let .text(origin, string, currentSize, wrapWidth) = annotations[index].kind {
             guard abs(currentSize - clamped) > 0.01 else {
                 updateToolbarState()

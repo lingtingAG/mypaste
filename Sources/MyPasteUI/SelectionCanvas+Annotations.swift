@@ -169,7 +169,8 @@ extension SelectionCanvasView {
     }
 
     func erase(at localPoint: CGPoint) {
-        guard let index = annotations.lastIndex(where: { $0.hitTest(localPoint) }) else { return }
+        // 与选中同一套命中：未填充的框只有描边处可擦，内部标注优先被擦掉
+        guard let index = annotations.lastIndex(where: { $0.hitTestForSelection(localPoint) }) else { return }
         pushUndoSnapshot()
         if annotations[index].id == selectedAnnotationID {
             selectedAnnotationID = nil
@@ -182,8 +183,10 @@ extension SelectionCanvasView {
     func undoLastAnnotation() {
         guard let previous = undoStack.popLast() else { return }
         nudgingSelectedAnnotation = false
-        redoStack.append(annotations)
-        annotations = previous
+        redoStack.append(AnnotationSnapshot(annotations: annotations, selectedAnnotationID: selectedAnnotationID))
+        annotations = previous.annotations
+        // 恢复当时的选中项：删除标注后撤销要能接着改样式，工具栏也要同步
+        selectedAnnotationID = previous.selectedAnnotationID
         clearMissingAnnotationSelection()
         syncStyleFromSelection()
         updateToolbarState()
@@ -193,8 +196,9 @@ extension SelectionCanvasView {
     func redoLastAnnotation() {
         guard let next = redoStack.popLast() else { return }
         nudgingSelectedAnnotation = false
-        undoStack.append(annotations)
-        annotations = next
+        undoStack.append(AnnotationSnapshot(annotations: annotations, selectedAnnotationID: selectedAnnotationID))
+        annotations = next.annotations
+        selectedAnnotationID = next.selectedAnnotationID
         clearMissingAnnotationSelection()
         syncStyleFromSelection()
         updateToolbarState()
@@ -223,7 +227,7 @@ extension SelectionCanvasView {
     }
 
     func pushUndoSnapshot(_ snapshot: [Annotation]) {
-        undoStack.append(snapshot)
+        undoStack.append(AnnotationSnapshot(annotations: snapshot, selectedAnnotationID: selectedAnnotationID))
         if undoStack.count > 50 { undoStack.removeFirst() }
         redoStack.removeAll()
         nudgingSelectedAnnotation = false

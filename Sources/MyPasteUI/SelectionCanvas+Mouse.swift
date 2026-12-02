@@ -289,7 +289,6 @@ extension SelectionCanvasView {
                 initialBounds: selected.contentBounds
             )
             movingAnnotationSnapshot = annotations
-            movingAnnotationOverlay = selected
             movingAnnotationDidChange = false
             updateCursor(at: point)
             return
@@ -301,7 +300,7 @@ extension SelectionCanvasView {
             } else {
                 dragState = .movingAnnotation(id: hit.id, start: point, initial: hit)
                 movingAnnotationSnapshot = annotations
-                movingAnnotationOverlay = hit
+                // 真正的拖动才挂覆盖层：mouseDown 就挂会让每次点击都丢弃整张标注位图并重建
                 movingAnnotationDidChange = false
                 updateCursor(at: point)
             }
@@ -324,10 +323,12 @@ extension SelectionCanvasView {
 
     func annotation(at point: CGPoint) -> Annotation? {
         let local = localPoint(point)
-        if let overlay = movingAnnotationOverlay, overlay.hitTest(local) {
+        if let overlay = movingAnnotationOverlay, overlay.hitTestForSelection(local) {
             return overlay
         }
-        return annotations.last { $0.hitTest(local) }
+        // 选中用命中：未填充的矩形 / 椭圆只有描边处才算命中，
+        // 否则后画的透明框会抢走框内标注的点击（框内的箭头永远选不中）
+        return annotations.last { $0.hitTestForSelection(local) }
     }
 
     func selectAnnotation(_ annotation: Annotation) {

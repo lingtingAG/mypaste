@@ -37,7 +37,9 @@ extension SelectionCanvasView {
         }
 
         let pointStep: CGFloat = event.modifierFlags.contains(.option) ? 10 : 1
-        if selectedAnnotationID != nil {
+        // 方向键微调 / Delete 只作用于「移动工具下选中的标注」：
+        // 绘制工具里刚画完的形状虽然处于选中态，但方向键仍要移动选区本身
+        if tool == .move, selectedAnnotationID != nil {
             if event.keyCode == 51 {
                 deleteSelectedAnnotation()
                 return
@@ -164,7 +166,8 @@ extension SelectionCanvasView {
     func applyLineWidth(_ width: CGFloat) {
         currentLineWidth = width
         AppSettings.shared.toolLineWidth = width
-        if let index = selectedAnnotationIndex, annotations[index].lineWidth != width {
+        // 文字编辑中不改正在编辑的标注：线宽只作用于下一笔
+        if textEditingBox == nil, let index = styleTargetIndex, annotations[index].lineWidth != width {
             pushUndoSnapshot()
             annotations[index].lineWidth = width
             needsDisplay = true
@@ -174,7 +177,8 @@ extension SelectionCanvasView {
 
     func applyFill(_ filled: Bool) {
         currentlyFilled = filled
-        if let index = selectedAnnotationIndex, annotations[index].filled != filled {
+        // 文字编辑中不改正在编辑的标注：填充只作用于下一笔
+        if textEditingBox == nil, let index = styleTargetIndex, annotations[index].filled != filled {
             pushUndoSnapshot()
             annotations[index].filled = filled
             needsDisplay = true

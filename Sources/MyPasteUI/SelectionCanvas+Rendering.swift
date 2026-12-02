@@ -366,6 +366,9 @@ extension SelectionCanvasView {
 
     func drawSelectedTextChrome(in context: CGContext) {
         guard textEditingBox == nil, let selection else { return }
+        // 只有移动工具下才画选中框与缩放手柄：绘制工具里画出来也无法操作，
+        // 光标还会提示「可缩放」，点了没反应
+        guard tool == .move else { return }
         // 拖动中的文字位置以覆盖层为准：虚线选框必须跟随移动，否则会留在原位置
         guard let annotation = movingAnnotationOverlay ?? selectedAnnotation else { return }
         let box = annotation.contentBounds

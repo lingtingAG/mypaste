@@ -92,8 +92,15 @@ public final class SelectionCanvasView: NSView, EditorToolbarDelegate {
     // 会话级效果缓存：生命周期与画布/源图一致，避免跨会话串用与跨线程共享
     let effectCache = AnnotationEffectCache()
     lazy var pixelSampler = PixelSampler(image: captured.image)
-    var undoStack: [[Annotation]] = []
-    var redoStack: [[Annotation]] = []
+    /// 撤销快照：标注集合 + 当时的选中项。
+    /// 选中态要一起存：删除标注后撤销时若不恢复选中，工具栏样式会停在删除前的值。
+    struct AnnotationSnapshot {
+        var annotations: [Annotation]
+        var selectedAnnotationID: UUID?
+    }
+
+    var undoStack: [AnnotationSnapshot] = []
+    var redoStack: [AnnotationSnapshot] = []
     var currentAnnotation: Annotation?
     /// 画笔 / 荧光笔拖动中的点列：拖动期不写入 Annotation，避免每帧 O(n²) 的写时复制
     var strokePoints: [CGPoint]?
@@ -253,7 +260,7 @@ public final class SelectionCanvasView: NSView, EditorToolbarDelegate {
     ) {
         self.selection = selection
         self.annotations = annotations
-        self.undoStack = annotations.isEmpty ? [] : [[]]
+        self.undoStack = annotations.isEmpty ? [] : [AnnotationSnapshot(annotations: [], selectedAnnotationID: nil)]
         self.redoStack = []
         self.tool = tool
         self.currentColor = color

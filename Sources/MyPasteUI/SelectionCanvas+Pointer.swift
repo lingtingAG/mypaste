@@ -80,7 +80,8 @@ extension SelectionCanvasView {
             return
         }
         if let selection {
-            if let selected = selectedAnnotation, selected.supportsResize {
+            // 只有移动工具下才有标注缩放手柄（绘制工具里画不出来也点不动）
+            if tool == .move, let selected = selectedAnnotation, selected.supportsResize {
                 let bounds = selected.contentBounds.offsetBy(dx: selection.minX, dy: selection.minY)
                 if let handle = Geometry.handleHit(at: point, in: bounds, tolerance: 8) {
                     switch handle {
