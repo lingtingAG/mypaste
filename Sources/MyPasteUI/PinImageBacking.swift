@@ -11,21 +11,34 @@ final class PinImageBacking {
     /// 贴图文件的最终落点：清单先写，文件内容随后落盘
     private(set) var plannedFileURL: URL?
     private var displayImage: CGImage?
+    /// 在途重采样的目标尺寸：同尺寸的重复请求不必再排一次
+    /// （init 与首次 show 会各请求一次同样的尺寸）
+    private var pendingResizeSize: CGSize?
+    /// 同尺寸去重时登记的 completion：在途请求落地（或被作废）时统一交付，
+    /// 不在排队当下立即调用（那会破坏"completion=请求已落地"的契约）。
+    private var pendingResizeCompletions: [() -> Void] = []
+    /// 离屏渲染兜底用的同步重采样结果
+    private var offscreenFallbackImage: CGImage?
     private var displayRequestID: UInt64 = 0
     private var originalUses = 0
     private var deleteFileWhenIdle = false
     private var deferredFileDeleter: ((URL) -> Bool)?
     var onIdleFileDeletion: ((URL, Bool) -> Void)?
+    /// 显示位图就绪回调：在主线程触发（后台重采样完成后）
+    var onDisplayReady: (() -> Void)?
     let originalPixelSize: CGSize
 
     var retainedOriginalPixelCount: Int {
         originalImage.map { $0.width * $0.height } ?? 0
     }
 
+    /// 显示面占用的像素数：只统计**已产出**的位图；后台重采样在途时为 0。
+    /// 判断"位图是否就绪"请用 `currentDisplayImage != nil`，不要用本值。
     var displayPixelCount: Int {
         displayImage.map { $0.width * $0.height } ?? 0
     }
 
+    /// 真正可绘制的显示位图：后台重采样完成前为 nil（视图画中性灰占位）
     var currentDisplayImage: CGImage? { displayImage }
     var ownedFileURL: URL? { originalFileURL }
 
@@ -62,7 +75,8 @@ final class PinImageBacking {
         if originalFileURL == nil {
             originalImage = image
         }
-        // 首帧必须立即可用：这里同步生成显示位图，后续重建才走后台
+        // 首帧必须立即可用。尺寸相等时直接引用原图；需要缩放时也同步重采样。
+        // 之后的窗口缩放重建走 rebuildDisplay 的后台路径，不挡这次出现。
         rebuildDisplay(from: image, pointSize: pointSize, backingScale: backingScale)
     }
 
@@ -83,33 +97,45 @@ final class PinImageBacking {
     func releaseDisplay() {
         displayRequestID &+= 1
         displayImage = nil
+        pendingResizeSize = nil
+        offscreenFallbackImage = nil
+        flushPendingResizeCompletions()
+    }
+
+    private func flushPendingResizeCompletions() {
+        let pending = pendingResizeCompletions
+        pendingResizeCompletions = []
+        for completion in pending { completion() }
     }
 
     func rebuildDisplay(pointSize: CGSize, backingScale: CGFloat, completion: (() -> Void)? = nil) {
-        displayRequestID &+= 1
-        let request = displayRequestID
         let width = Self.pixelDimension(pointSize.width, scale: backingScale)
         let height = Self.pixelDimension(pointSize.height, scale: backingScale)
+        if pendingResizeSize == CGSize(width: width, height: height) {
+            // 同尺寸的重采样已经在途：不重复排队（整图缩放在 5K 上很贵）。
+            // completion 登记到在途请求落地时交付，而不是现在立即调用。
+            if let completion { pendingResizeCompletions.append(completion) }
+            return
+        }
         if let source = originalImage {
             if source.width == width, source.height == height {
+                displayRequestID &+= 1
+                pendingResizeSize = nil
                 displayImage = source
+                flushPendingResizeCompletions()
                 completion?()
                 return
             }
             // 内存原图整图重采样很贵（5K 约 30~80ms）：放后台，别卡住主线程
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                let resized = Self.resized(source, width: width, height: height) ?? source
-                DispatchQueue.main.async {
-                    guard let self, self.displayRequestID == request else {
-                        completion?()
-                        return
-                    }
-                    self.displayImage = resized
-                    completion?()
-                }
-            }
+            displayRequestID &+= 1
+            let request = displayRequestID
+            pendingResizeSize = CGSize(width: width, height: height)
+            scheduleResize(of: source, width: width, height: height, request: request, completion: completion)
             return
         }
+        displayRequestID &+= 1
+        let request = displayRequestID
+        pendingResizeSize = nil
         if let displayImage, displayImage.width == width, displayImage.height == height {
             completion?()
             return
@@ -126,13 +152,66 @@ final class PinImageBacking {
             if delay > 0 { Thread.sleep(forTimeInterval: delay) }
             let loaded = Self.decodeDisplayImage(url, width: width, height: height)
             DispatchQueue.main.async {
-                guard let self, self.displayRequestID == request else {
+                guard let self else {
+                    completion?()
+                    return
+                }
+                guard self.displayRequestID == request else {
+                    self.flushPendingResizeCompletions()
                     completion?()
                     return
                 }
                 if let loaded {
                     self.displayImage = loaded
+                    self.pendingResizeSize = nil
                 }
+                self.flushPendingResizeCompletions()
+                completion?()
+            }
+        }
+    }
+
+    /// 离屏渲染兜底：显示位图还没就绪时，按旧路径同步重采样一份（原图 → 显示尺寸）。
+    /// 只给离屏渲染用（快照 / 预览）：上屏时走中性灰占位，
+    /// 那条路不能同步整图缩放（5K 要 30~80ms）。
+    func offscreenDisplayImage(pointSize: CGSize, backingScale: CGFloat) -> CGImage? {
+        if let displayImage { return displayImage }
+        guard let source = originalImage else { return nil }
+        let width = Self.pixelDimension(pointSize.width, scale: backingScale)
+        let height = Self.pixelDimension(pointSize.height, scale: backingScale)
+        if let cached = offscreenFallbackImage, cached.width == width, cached.height == height {
+            return cached
+        }
+        let resized = Self.resized(source, width: width, height: height) ?? source
+        offscreenFallbackImage = resized
+        return resized
+    }
+
+    /// 后台整图重采样：缩放在后台队列完成，主线程回填显示位图。
+    /// 代次不匹配（贴图已隐藏 / 已有更新的请求）就丢弃结果。
+    private func scheduleResize(
+        of source: CGImage,
+        width: Int,
+        height: Int,
+        request: UInt64,
+        completion: (() -> Void)? = nil
+    ) {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let resized = Self.resized(source, width: width, height: height) ?? source
+            DispatchQueue.main.async {
+                guard let self else {
+                    completion?()
+                    return
+                }
+                guard self.displayRequestID == request else {
+                    self.flushPendingResizeCompletions()
+                    completion?()
+                    return
+                }
+                self.displayImage = resized
+                self.pendingResizeSize = nil
+                self.flushPendingResizeCompletions()
+                self.onDisplayReady?()
                 completion?()
             }
         }

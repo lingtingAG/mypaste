@@ -6,22 +6,40 @@ public final class AppSettings {
     private let defaults: UserDefaults
     private let prefix = "com.mypaste."
 
+    /// 高频读取的键：一次构造，getter 不再每次拼字符串。
+    ///
+    /// 这些键每帧都会被读到（放大镜开关、工具样式），运行时拼接 `prefix` 是纯浪费。
+    private enum Key {
+        private static let prefix = "com.mypaste."
+        static let playSound = prefix + "playSound"
+        static let showMagnifier = prefix + "showMagnifier"
+        static let toolColor = prefix + "toolColor"
+        static let toolLineWidth = prefix + "toolLineWidth"
+        static let toolFontSize = prefix + "toolFontSize"
+    }
+
+    /// `showMagnifier` 每帧读一次（`shouldDrawMagnifier`），缓存一份内存镜像。
+    /// 本项目里这个键只由 `AppSettings` 自己写，读缓存与读 UserDefaults 等价。
+    private var cachedShowMagnifier: Bool
+    private let cacheLock = NSLock()
+
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         defaults.register(defaults: [
-            prefix + "playSound": true,
-            prefix + "showMagnifier": true,
+            Key.playSound: true,
+            Key.showMagnifier: true,
             prefix + "autoSave": false,
             prefix + "historyLimit": 50,
             prefix + "historyDiskLimitMB": 500,
-            prefix + "toolLineWidth": 4.0,
-            prefix + "toolFontSize": 20.0,
-            prefix + "toolColor": RGBAColor.red.hexString,
+            Key.toolLineWidth: 4.0,
+            Key.toolFontSize: 20.0,
+            Key.toolColor: RGBAColor.red.hexString,
             prefix + "saveFormat": SaveFormat.png.rawValue,
             prefix + "jpegQuality": 0.92,
             prefix + "pinLimit": 20,
             prefix + "captureDelaySeconds": 0,
         ])
+        cachedShowMagnifier = defaults.bool(forKey: Key.showMagnifier)
     }
 
     public var captureShortcut: Shortcut {
@@ -40,13 +58,22 @@ public final class AppSettings {
     }
 
     public var playSound: Bool {
-        get { defaults.bool(forKey: prefix + "playSound") }
-        set { set(newValue, key: "playSound") }
+        get { defaults.bool(forKey: Key.playSound) }
+        set { set(newValue, fullKey: Key.playSound) }
     }
 
     public var showMagnifier: Bool {
-        get { defaults.bool(forKey: prefix + "showMagnifier") }
-        set { set(newValue, key: "showMagnifier") }
+        get {
+            cacheLock.lock()
+            defer { cacheLock.unlock() }
+            return cachedShowMagnifier
+        }
+        set {
+            cacheLock.lock()
+            cachedShowMagnifier = newValue
+            cacheLock.unlock()
+            set(newValue, fullKey: Key.showMagnifier)
+        }
     }
 
     public var autoSave: Bool {
@@ -66,29 +93,29 @@ public final class AppSettings {
 
     public var toolLineWidth: CGFloat {
         get {
-            let value = defaults.double(forKey: prefix + "toolLineWidth")
+            let value = defaults.double(forKey: Key.toolLineWidth)
             return value > 0 ? CGFloat(value) : 4
         }
-        set { set(Double(newValue), key: "toolLineWidth") }
+        set { set(Double(newValue), fullKey: Key.toolLineWidth) }
     }
 
     public var toolFontSize: CGFloat {
         get {
-            let value = defaults.double(forKey: prefix + "toolFontSize")
+            let value = defaults.double(forKey: Key.toolFontSize)
             return value > 0 ? TextMetrics.clampedFontSize(CGFloat(value)) : 20
         }
-        set { set(Double(TextMetrics.clampedFontSize(newValue)), key: "toolFontSize") }
+        set { set(Double(TextMetrics.clampedFontSize(newValue)), fullKey: Key.toolFontSize) }
     }
 
     public var toolColor: RGBAColor {
         get {
-            if let raw = defaults.string(forKey: prefix + "toolColor"),
+            if let raw = defaults.string(forKey: Key.toolColor),
                let color = RGBAColor(hexString: raw) {
                 return color
             }
             return .red
         }
-        set { set(newValue.hexString, key: "toolColor") }
+        set { set(newValue.hexString, fullKey: Key.toolColor) }
     }
 
     public var saveFormat: SaveFormat {
@@ -183,6 +210,12 @@ public final class AppSettings {
 
     private func set<T>(_ value: T, key: String) {
         defaults.set(value, forKey: prefix + key)
+        NotificationCenter.default.post(name: .myPasteSettingsDidChange, object: self)
+    }
+
+    /// 键名已经是完整键：高频读取的键走这里，省掉运行时拼接
+    private func set<T>(_ value: T, fullKey: String) {
+        defaults.set(value, forKey: fullKey)
         NotificationCenter.default.post(name: .myPasteSettingsDidChange, object: self)
     }
 }

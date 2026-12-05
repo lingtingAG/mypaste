@@ -27,8 +27,22 @@ public final class AnnotationEffectCache {
         let isBlur: Bool
         let rect: CGRect
         let lineWidth: CGFloat
+        /// 是否为拖动期的近似结果。
+        ///
+        /// 拖动期用纯 CoreGraphics 降采样近似模糊，正式路径用 CoreImage 高斯模糊，
+        /// 两者像素不同 —— 所以键**必须**区分它们：否则拖动时缓存的近似结果会被
+        /// 结束后的正式路径命中，最终预览就变成了近似值，与导出不一致。
+        let isPreview: Bool
 
-        public init(image: CGImage, origin: CGPoint, scale: CGFloat, isBlur: Bool, rect: CGRect, lineWidth: CGFloat) {
+        public init(
+            image: CGImage,
+            origin: CGPoint,
+            scale: CGFloat,
+            isBlur: Bool,
+            rect: CGRect,
+            lineWidth: CGFloat,
+            isPreview: Bool = false
+        ) {
             self.imageID = ObjectIdentifier(image)
             self.originX = origin.x
             self.originY = origin.y
@@ -36,6 +50,7 @@ public final class AnnotationEffectCache {
             self.isBlur = isBlur
             self.rect = rect
             self.lineWidth = lineWidth
+            self.isPreview = isPreview
         }
     }
 
@@ -71,9 +86,47 @@ public final class AnnotationEffectCache {
 }
 
 public enum AnnotationRenderer {
-    private static let ciContext = CIContext()
-    // 预览在主线程、导出合成在后台队列，不能并行用同一个 CIContext
-    private static let ciContextLock = NSLock()
+    /// 预览与导出各持一份 `CIContext`。
+    ///
+    /// `CIContext` 内部有跨线程同步与缓存，共用一份会让后台导出（composeQueue）
+    /// 阻塞主线程预览。两者本来就在不同线程跑，各持一份即可去掉全局锁。
+    public static let previewCIContext = CIContext()
+    public static let exportCIContext = CIContext()
+
+    private static let blurContextProbeLock = NSLock()
+    private static var blurContextProbe: CIContext?
+
+    /// 测试探针：最近一次真正执行高斯模糊的 `CIContext`。
+    /// 拖动期走降采样时不会写入；导出必须是 `exportCIContext`。
+    static var testingLastBlurCIContext: CIContext? {
+        blurContextProbeLock.lock()
+        defer { blurContextProbeLock.unlock() }
+        return blurContextProbe
+    }
+
+    static func testingResetBlurCIContextProbe() {
+        blurContextProbeLock.lock()
+        blurContextProbe = nil
+        blurContextProbeLock.unlock()
+    }
+
+    private static func noteBlurCIContext(_ context: CIContext) {
+        blurContextProbeLock.lock()
+        blurContextProbe = context
+        blurContextProbeLock.unlock()
+    }
+
+    /// 渲染质量：正式路径与拖动期预览路径。
+    ///
+    /// 正式路径用 CoreImage 高斯模糊，输出即最终导出的像素。
+    /// 拖动期预览用纯 CoreGraphics 的降采样近似，省掉 CI 的 GPU 回读
+    /// （实测单帧成本 99% 在 `createCGImage` 的回读上，滤波本身只占 0.024ms）。
+    public enum Quality {
+        /// 正式质量：CoreImage 高斯模糊，结果与导出逐像素一致
+        case final
+        /// 拖动期预览：降采样近似模糊，便宜但与最终结果不完全相同
+        case preview
+    }
 
     /// Draws annotations into a context whose current coordinate system is top-left
     /// origin, y-down, and measured in points. The caller is responsible for the
@@ -84,13 +137,22 @@ public enum AnnotationRenderer {
         in context: CGContext,
         selectionSize: CGSize,
         source: RenderSource?,
-        effectCache: AnnotationEffectCache? = nil
+        effectCache: AnnotationEffectCache? = nil,
+        ciContext: CIContext = previewCIContext,
+        quality: Quality = .final
     ) {
         guard !annotations.isEmpty else { return }
         context.saveGState()
         context.clip(to: CGRect(origin: .zero, size: selectionSize))
         for annotation in annotations {
-            draw(annotation: annotation, in: context, source: source, effectCache: effectCache)
+            draw(
+                annotation: annotation,
+                in: context,
+                source: source,
+                effectCache: effectCache,
+                ciContext: ciContext,
+                quality: quality
+            )
         }
         context.restoreGState()
     }
@@ -99,7 +161,9 @@ public enum AnnotationRenderer {
         annotation: Annotation,
         in context: CGContext,
         source: RenderSource?,
-        effectCache: AnnotationEffectCache? = nil
+        effectCache: AnnotationEffectCache? = nil,
+        ciContext: CIContext = previewCIContext,
+        quality: Quality = .final
     ) {
         let color = annotation.color
         context.setStrokeColor(color.nsColor.cgColor)
@@ -136,10 +200,25 @@ public enum AnnotationRenderer {
             drawText(string, origin: origin, fontSize: fontSize, color: color, wrapWidth: wrapWidth, in: context)
 
         case let .mosaic(rect):
-            drawMosaic(rect, lineWidth: annotation.lineWidth, source: source, effectCache: effectCache, in: context)
+            drawMosaic(
+                rect,
+                lineWidth: annotation.lineWidth,
+                source: source,
+                effectCache: effectCache,
+                quality: quality,
+                in: context
+            )
 
         case let .blur(rect):
-            drawBlur(rect, lineWidth: annotation.lineWidth, source: source, effectCache: effectCache, in: context)
+            drawBlur(
+                rect,
+                lineWidth: annotation.lineWidth,
+                source: source,
+                effectCache: effectCache,
+                ciContext: ciContext,
+                quality: quality,
+                in: context
+            )
 
         case let .number(center, value):
             drawNumber(value, center: center, lineWidth: annotation.lineWidth, color: color, in: context)
@@ -237,22 +316,69 @@ public enum AnnotationRenderer {
             .font: font,
             .foregroundColor: color.nsColor,
         ]
-        // 只排版一次：尺寸与绘制共用同一批行，避免每帧重复 typesetting
-        let lines = TextMetrics.wrappedLines(string, fontSize: fontSize, wrapWidth: wrapWidth)
-        let size = TextMetrics.textSize(lines: lines, fontSize: fontSize, wrapWidth: wrapWidth)
+        // 折行与尺寸走缓存：选区几何变化时同一段文字会被反复重排
+        let layout = textLayout(for: string, fontSize: fontSize, wrapWidth: wrapWidth)
         let rect = CGRect(
             x: origin.x,
             y: origin.y,
-            width: size.width + TextMetrics.padding.width * 2,
-            height: size.height + TextMetrics.padding.height * 2
+            width: layout.size.width + TextMetrics.padding.width * 2,
+            height: layout.size.height + TextMetrics.padding.height * 2
         )
-        let step = TextMetrics.lineHeight(for: font, fontSize: fontSize)
         var baseline = rect.minY + TextMetrics.padding.height + font.ascender
-        for line in lines {
+        for line in layout.lines {
             let ctLine = CTLineCreateWithAttributedString(NSAttributedString(string: line, attributes: attributes))
             drawTextLine(ctLine, x: rect.minX + TextMetrics.padding.width, baselineY: baseline, in: context)
-            baseline += step
+            baseline += layout.step
         }
+    }
+
+    /// 文字排版结果缓存：折行文字在选区几何变化时会被反复重排。
+    ///
+    /// 实测 `CTTypesetterCreate` + `SuggestLineBreak` ≈ 0.022 ms/次，
+    /// 而「折行结果」只取决于「文本 + 字号 + 折行宽度」，与颜色、位置无关，
+    /// 所以可以按这三个量缓存；绘制时再套颜色与原点。
+    ///
+    /// 缓存的是**折行后的行**（不是 CTLine）：CTLine 带颜色，
+    /// 按颜色缓存会让同一段文字因颜色不同而重复排版。
+    struct TextLayout: Equatable {
+        let lines: [String]
+        let size: CGSize
+        let step: CGFloat
+    }
+
+    private static let textLayoutLock = NSLock()
+    private static var textLayoutCache: [TextLayoutKey: TextLayout] = [:]
+    private static let textLayoutCacheLimit = 256
+
+    private struct TextLayoutKey: Hashable {
+        let text: String
+        let fontSize: CGFloat
+        let wrapWidth: CGFloat?
+    }
+
+    /// 折行结果与尺寸的缓存入口；缓存未命中时按 `TextMetrics` 的口径现算，结果逐值相同。
+    static func textLayout(for string: String, fontSize: CGFloat, wrapWidth: CGFloat?) -> TextLayout {
+        let key = TextLayoutKey(text: string, fontSize: fontSize, wrapWidth: wrapWidth)
+        textLayoutLock.lock()
+        if let hit = textLayoutCache[key] {
+            textLayoutLock.unlock()
+            return hit
+        }
+        textLayoutLock.unlock()
+
+        let lines = TextMetrics.wrappedLines(string, fontSize: fontSize, wrapWidth: wrapWidth)
+        let size = TextMetrics.textSize(lines: lines, fontSize: fontSize, wrapWidth: wrapWidth)
+        let font = TextMetrics.font(size: fontSize)
+        let step = TextMetrics.lineHeight(for: font, fontSize: fontSize)
+        let layout = TextLayout(lines: lines, size: size, step: step)
+
+        textLayoutLock.lock()
+        if textLayoutCache.count >= textLayoutCacheLimit {
+            textLayoutCache.removeAll(keepingCapacity: true)
+        }
+        textLayoutCache[key] = layout
+        textLayoutLock.unlock()
+        return layout
     }
 
     private static func drawNumber(_ value: Int, center: CGPoint, lineWidth: CGFloat, color: RGBAColor, in context: CGContext) {
@@ -299,6 +425,7 @@ public enum AnnotationRenderer {
         lineWidth: CGFloat,
         source: RenderSource?,
         effectCache: AnnotationEffectCache?,
+        quality: Quality = .final,
         in context: CGContext
     ) {
         guard let source, rect.width >= 1, rect.height >= 1 else { return }
@@ -311,7 +438,8 @@ public enum AnnotationRenderer {
                 scale: source.pixelsPerPoint,
                 isBlur: false,
                 rect: rect,
-                lineWidth: lineWidth
+                lineWidth: lineWidth,
+                isPreview: quality == .preview
             )
             effect = effectCache.effect(for: key, make: make)
         } else {
@@ -365,10 +493,16 @@ public enum AnnotationRenderer {
         lineWidth: CGFloat,
         source: RenderSource?,
         effectCache: AnnotationEffectCache?,
+        ciContext: CIContext,
+        quality: Quality = .final,
         in context: CGContext
     ) {
         guard let source, rect.width >= 1, rect.height >= 1 else { return }
-        let make = { makeBlurEffect(rect, lineWidth: lineWidth, source: source) }
+        let make = {
+            quality == .preview
+                ? makeBlurPreviewEffect(rect, lineWidth: lineWidth, source: source)
+                : makeBlurEffect(rect, lineWidth: lineWidth, source: source, ciContext: ciContext)
+        }
         let effect: AnnotationEffectCache.Effect?
         if let effectCache {
             let key = AnnotationEffectCache.Key(
@@ -377,7 +511,8 @@ public enum AnnotationRenderer {
                 scale: source.pixelsPerPoint,
                 isBlur: true,
                 rect: rect,
-                lineWidth: lineWidth
+                lineWidth: lineWidth,
+                isPreview: quality == .preview
             )
             effect = effectCache.effect(for: key, make: make)
         } else {
@@ -391,7 +526,66 @@ public enum AnnotationRenderer {
         context.restoreGState()
     }
 
-    private static func makeBlurEffect(_ rect: CGRect, lineWidth: CGFloat, source: RenderSource) -> AnnotationEffectCache.Effect? {
+    /// 拖动期的模糊近似：降采样 + 放大，纯 CoreGraphics，不碰 CoreImage。
+    ///
+    /// 实测（5K 源图、1200×800 区域）单帧成本拆解：
+    /// `createCGImage` 的 GPU 回读占 **99%**（2.7~3.3 ms），高斯滤波本身只占 0.024 ms。
+    /// 所以「在 CI 内降采样」救不了（回读有 ~1.5 ms 固定地板），
+    /// 必须绕开 CI 的回读路径 —— 这里的降采样放大只需 ~0.07 ms。
+    ///
+    /// 只在**拖动期**使用：正式路径（缓存命中、导出）始终走 `makeBlurEffect`，
+    /// 保证最终预览与导出逐像素一致。
+    private static func makeBlurPreviewEffect(
+        _ rect: CGRect,
+        lineWidth: CGFloat,
+        source: RenderSource
+    ) -> AnnotationEffectCache.Effect? {
+        let scale = source.pixelsPerPoint
+        let padPoints = max(8, lineWidth * 5)
+        let expanded = rect.insetBy(dx: -padPoints, dy: -padPoints)
+        let pixelRect = CGRect(
+            x: source.originInImage.x + expanded.minX * scale,
+            y: source.originInImage.y + expanded.minY * scale,
+            width: expanded.width * scale,
+            height: expanded.height * scale
+        ).integral
+        let imageBounds = CGRect(x: 0, y: 0, width: source.image.width, height: source.image.height)
+        let clipped = pixelRect.intersection(imageBounds)
+        guard !clipped.isNull, clipped.width >= 2, clipped.height >= 2 else { return nil }
+        guard let crop = source.image.cropping(to: clipped) else { return nil }
+
+        // 降采样倍数按模糊半径取：半径越大需要的平滑越强，倍数相应加大。
+        // 8 倍已能把 1200px 宽的区域压到 150px，肉眼看是柔和的模糊块而非硬边。
+        let radius = max(4, lineWidth * 2 * scale)
+        let divisor = max(4, min(16, Int(radius)))
+        let smallWidth = max(1, Int(clipped.width) / divisor)
+        let smallHeight = max(1, Int(clipped.height) / divisor)
+        let colorSpace = source.image.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!
+        guard let smallContext = CGContext(
+            data: nil,
+            width: smallWidth,
+            height: smallHeight,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        // 降采样用 .high：块内也要平滑，否则放大后会看到马赛克硬边
+        smallContext.interpolationQuality = .high
+        smallContext.draw(crop, in: CGRect(x: 0, y: 0, width: smallWidth, height: smallHeight))
+        guard let smallImage = smallContext.makeImage() else { return nil }
+
+        let clippedLocal = Geometry.pointRect(for: clipped, scale: scale)
+            .offsetBy(dx: -source.originInImage.x / scale, dy: -source.originInImage.y / scale)
+        return AnnotationEffectCache.Effect(image: smallImage, localRect: clippedLocal)
+    }
+
+    private static func makeBlurEffect(
+        _ rect: CGRect,
+        lineWidth: CGFloat,
+        source: RenderSource,
+        ciContext: CIContext
+    ) -> AnnotationEffectCache.Effect? {
         let scale = source.pixelsPerPoint
         let padPoints = max(8, lineWidth * 5)
         let expanded = rect.insetBy(dx: -padPoints, dy: -padPoints)
@@ -412,8 +606,8 @@ public enum AnnotationRenderer {
             .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius])
             .cropped(to: CGRect(x: 0, y: 0, width: crop.width, height: crop.height)) as CIImage?
         else { return nil }
-        ciContextLock.lock()
-        defer { ciContextLock.unlock() }
+        // 用调用方给的 CIContext（预览一份、导出一份），不再抢全局锁
+        noteBlurCIContext(ciContext)
         let blurred = ciContext.createCGImage(output, from: CGRect(x: 0, y: 0, width: crop.width, height: crop.height))
         guard let blurred else { return nil }
 

@@ -1,6 +1,25 @@
 import AppKit
 import CoreGraphics
 
+/// 颜色的展示文案（十六进制 + RGB 描述）。
+///
+/// 放大镜信息条每帧都要格式化一次颜色文案，单独成结构便于 UI 层按颜色缓存：
+/// `RenderColorTextCache` 直接复用这里的计算结果，输出与 `hexString` / `rgbDescription` 完全一致。
+public struct RGBAColorDisplayText: Equatable, Sendable {
+    /// `#RRGGBB`（大写十六进制）
+    public let hex: String
+    /// `#RRGGBB` 的大写形式（与 `hexString.uppercased()` 一致）
+    public let hexUpper: String
+    /// `RGB(r, g, b)` 描述
+    public let rgb: String
+
+    public init(hex: String, hexUpper: String, rgb: String) {
+        self.hex = hex
+        self.hexUpper = hexUpper
+        self.rgb = rgb
+    }
+}
+
 public struct RGBAColor: Codable, Equatable, Hashable, Sendable {
     public var red: Double
     public var green: Double
@@ -60,6 +79,14 @@ public struct RGBAColor: Codable, Equatable, Hashable, Sendable {
         let g = Int((green * 255).rounded())
         let b = Int((blue * 255).rounded())
         return "RGB(\(r), \(g), \(b))"
+    }
+
+    /// 展示文案（十六进制 + RGB 描述）。
+    ///
+    /// 每次调用都会重新计算，UI 层请走 `RenderColorTextCache` 缓存结果，不要在绘制路径里直接调用。
+    public var displayText: RGBAColorDisplayText {
+        let hex = hexString
+        return RGBAColorDisplayText(hex: hex, hexUpper: hex.uppercased(), rgb: rgbDescription)
     }
 
     public func withAlpha(_ value: Double) -> RGBAColor {

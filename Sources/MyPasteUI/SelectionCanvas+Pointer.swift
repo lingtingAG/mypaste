@@ -10,10 +10,13 @@ extension SelectionCanvasView {
         let windowPoint = window.convertPoint(fromScreen: screenPoint)
         let local = convert(windowPoint, from: nil)
         guard bounds.contains(local) else { return }
+        let previous = cursorPoint
         cursorPoint = local
         refreshHoveredWindow(at: local)
         updateCursor(at: local)
-        needsDisplay = true
+        // 只标脏光标变化区域，不再整屏重绘：
+        // 十字线横贯全屏、放大镜跟着光标走，脏区由两者精确覆盖
+        invalidateCursor(from: previous, to: local)
     }
 
     func refreshHoveredWindow(at point: CGPoint) {
@@ -74,13 +77,19 @@ extension SelectionCanvasView {
 
     func updateCursor(at point: CGPoint?) {
         guard let point, bounds.contains(point) else { return }
+        // 无条件 set：工具栏按钮 / 文字输入框自带 cursor rect，会在画布背后改系统光标；
+        // 若按"上次设置值"跳过，指针从按钮回到画布且解析光标不变时会留下过期光标。
+        // NSCursor.set 本身很便宜，这里的成本远低于一次整屏重绘。
+        resolvedCursor(at: point).set()
+    }
+
+    /// 当前状态下应该显示的光标（纯计算，不动系统光标）
+    private func resolvedCursor(at point: CGPoint) -> NSCursor {
         if mode == .colorPicker {
-            NSCursor.crosshair.set()
-            return
+            return .crosshair
         }
         if let toolbar, !toolbar.isHidden, toolbar.frame.contains(point) {
-            NSCursor.arrow.set()
-            return
+            return .arrow
         }
         if let selection {
             // 只有移动工具下才有标注缩放手柄（绘制工具里画不出来也点不动）
@@ -88,52 +97,42 @@ extension SelectionCanvasView {
                 let bounds = selected.contentBounds.offsetBy(dx: selection.minX, dy: selection.minY)
                 if let handle = Geometry.handleHit(at: point, in: bounds, tolerance: 8) {
                     switch handle {
-                    case .left, .right: NSCursor.resizeLeftRight.set()
-                    case .top, .bottom: NSCursor.resizeUpDown.set()
-                    default: NSCursor.crosshair.set()
+                    case .left, .right: return .resizeLeftRight
+                    case .top, .bottom: return .resizeUpDown
+                    default: return .crosshair
                     }
-                    return
                 }
             }
             if case .movingAnnotation = dragState {
-                NSCursor.closedHand.set()
-                return
+                return .closedHand
             }
             if case .resizingAnnotation = dragState {
-                NSCursor.crosshair.set()
-                return
+                return .crosshair
             }
             // 与手柄绘制条件一致：小选区无手柄热区
             if selection.width > 18, selection.height > 18,
                let handle = Geometry.handleHit(at: point, in: selection, tolerance: 8) {
                 switch handle {
                 case .left, .right:
-                    NSCursor.resizeLeftRight.set()
+                    return .resizeLeftRight
                 case .top, .bottom:
-                    NSCursor.resizeUpDown.set()
+                    return .resizeUpDown
                 default:
-                    NSCursor.crosshair.set()
+                    return .crosshair
                 }
-                return
             }
             if case .moving = dragState {
-                NSCursor.closedHand.set()
-                return
-            }
-            if case .movingAnnotation = dragState {
-                NSCursor.closedHand.set()
-                return
+                return .closedHand
             }
             if selection.contains(point) {
                 switch tool {
-                case .move: NSCursor.openHand.set()
-                case .text: NSCursor.iBeam.set()
-                default: NSCursor.crosshair.set()
+                case .move: return .openHand
+                case .text: return .iBeam
+                default: return .crosshair
                 }
-                return
             }
         }
-        NSCursor.crosshair.set()
+        return .crosshair
     }
 
 }

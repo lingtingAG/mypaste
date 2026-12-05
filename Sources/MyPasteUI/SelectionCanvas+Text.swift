@@ -112,6 +112,7 @@ extension SelectionCanvasView {
 
         addSubview(box)
         textEditingBox = box
+        playTextEditorAppearanceAnimation(box)
         box.frame.origin = constrainTextEditorOrigin(box.frame.origin, size: box.frame.size)
         updateTextEditorCapacity(box)
         box.focusField()
@@ -201,6 +202,17 @@ extension SelectionCanvasView {
         editingTextID = nil
         textEditingUndoSnapshot = nil
         textEditingToolbarStyle = nil
+    }
+
+    /// 文字输入框出现动效：淡入 + 轻微放大。
+    ///
+    /// 模型终态先设为 opacity 1、transform 为 identity（`fadeIn` 只负责过程表现），
+    /// 否则动画结束后输入框会停在透明状态。
+    func playTextEditorAppearanceAnimation(_ box: TextEditingBox) {
+        guard let layer = box.layer else { return }
+        layer.opacity = 1
+        layer.transform = CATransform3DIdentity
+        UITheme.Motion.fadeIn(layer, duration: UITheme.Motion.control, distance: 0)
     }
 
     func constrainTextEditorOrigin(_ proposed: CGPoint, size: CGSize) -> CGPoint {

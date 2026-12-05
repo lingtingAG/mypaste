@@ -165,11 +165,19 @@ public final class ShortcutRecorderButton: NSButton {
             fill = isHovering ? PrefsTheme.secondaryHoverFill : PrefsTheme.secondaryFill
             textColor = PrefsTheme.primaryText
         }
+        let borderWidth: CGFloat = isRecording ? 0 : 1
+        if layer?.borderWidth != borderWidth {
+            // borderWidth 不可 GPU 合成，也不能放进带动画时长的事务里
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer?.borderWidth = borderWidth
+            layer?.borderColor = PrefsTheme.controlBorder.cgColor
+            CATransaction.commit()
+        }
         CATransaction.begin()
-        CATransaction.setAnimationDuration(animated ? 0.16 : 0)
+        CATransaction.setAnimationDuration(animated ? UITheme.Motion.micro : 0)
+        CATransaction.setAnimationTimingFunction(UITheme.Motion.easeOut)
         layer?.backgroundColor = fill.cgColor
-        layer?.borderWidth = isRecording ? 0 : 1
-        layer?.borderColor = PrefsTheme.controlBorder.cgColor
         CATransaction.commit()
         attributedTitle = NSAttributedString(
             string: title,

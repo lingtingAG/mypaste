@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 
 /// 截图覆盖层与编辑器浮层的**共享视觉规范**。
 ///
@@ -96,5 +97,81 @@ enum UITheme {
         )
         (text as NSString).draw(at: origin, withAttributes: attributes)
         return CGRect(origin: origin, size: textSize)
+    }
+
+    // MARK: - 动效
+
+    /// 全局动效规范：时长与缓动只在这里定义，不要在各处硬编码。
+    ///
+    /// 语义按「元素在屏幕上的重要性」分档：
+    /// - `micro`：状态反馈（按钮底色、选中态），用户视线停留极短
+    /// - `control`：浮层出现 / 消失（工具栏、提示条、输入框）
+    /// - `panel`：较大面板的入场（设置窗口、贴图窗口）
+    ///
+    /// 缓动统一走 `easeOut`：入场快、收尾稳，避免线性带来的机械感。
+    enum Motion {
+        /// 状态反馈：按钮底色、选中态、hover
+        static let micro: TimeInterval = 0.16
+        /// 浮层出现 / 消失
+        static let control: TimeInterval = 0.15
+        /// 消失比出现略快：用户已经决定关掉它，不必拖泥带水
+        static let controlDismiss: TimeInterval = 0.12
+        /// 大面板入场
+        static let panel: TimeInterval = 0.18
+        /// 设置窗口整页入场
+        static let page: TimeInterval = 0.34
+        /// 分页错峰步进
+        static let stagger: TimeInterval = 0.035
+
+        /// 全局统一缓动
+        static let easeOut = CAMediaTimingFunction(name: .easeOut)
+
+        /// 在图层上跑一段淡入 + 位移动画。
+        /// 模型值必须是最终状态（调用方先设好），动画只负责过程表现。
+        static func fadeIn(
+            _ layer: CALayer,
+            duration: TimeInterval = Motion.control,
+            delay: CFTimeInterval = 0,
+            distance: CGFloat = 0
+        ) {
+            let begin = CACurrentMediaTime() + delay
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0
+            fade.toValue = 1
+            fade.duration = duration
+            fade.beginTime = begin
+            fade.fillMode = .backwards
+            fade.timingFunction = easeOut
+            layer.add(fade, forKey: "mypaste.fadeIn")
+
+            guard distance != 0 else { return }
+            let slide = CABasicAnimation(keyPath: "transform.translation.y")
+            slide.fromValue = -distance
+            slide.toValue = 0
+            slide.duration = duration
+            slide.beginTime = begin
+            slide.fillMode = .backwards
+            slide.timingFunction = easeOut
+            layer.add(slide, forKey: "mypaste.slideIn")
+        }
+
+        /// 淡出动画；`completion` 在动画真正结束（而非仅被安排）时调用，
+        /// 适合把「关窗」「移除视图」这类收尾动作放在动画之后。
+        static func fadeOut(
+            _ layer: CALayer,
+            duration: TimeInterval = Motion.controlDismiss,
+            completion: (() -> Void)? = nil
+        ) {
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = layer.opacity
+            fade.toValue = 0
+            fade.duration = duration
+            fade.timingFunction = easeOut
+            fade.fillMode = .forwards
+            fade.isRemovedOnCompletion = false
+            layer.add(fade, forKey: "mypaste.fadeOut")
+            guard let completion else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: completion)
+        }
     }
 }

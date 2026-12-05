@@ -31,6 +31,9 @@ enum CanvasDragState {
 struct AnnotationCache {
     let image: CGImage
     let selection: CGRect
+    /// 直接持有标注集合做 `==` 比较：Swift 数组在共享存储（COW 未突变）时
+    /// `==` 走 O(1) 恒等快路径，鼠标移动等未突变帧不需要逐点比较。
+    /// 不要换成每帧全量哈希的"指纹"——那会把 O(1) 命中变成 O(n)。
     let annotations: [Annotation]
     /// 位图内容对应的选区局部原点：整图位图为 .zero，瓦片为包围盒左上角
     let origin: CGPoint
@@ -200,7 +203,7 @@ public final class SelectionCanvasView: NSView, EditorToolbarDelegate {
         strokePoints = nil
         strokeTool = nil
         selectedAnnotationID = nil
-        toolbar?.isHidden = true
+        hideToolbar()
         tool = initialTool
         needsDisplay = true
     }
@@ -286,7 +289,8 @@ public final class SelectionCanvasView: NSView, EditorToolbarDelegate {
         if selection != nil, withToolbar {
             showToolbar()
         } else {
-            toolbar?.isHidden = true
+            // 离屏快照路径：直接隐藏，不播动效（快照要的是稳定终态）
+            hideToolbar(animated: false)
         }
         if let textEditing, selection != nil {
             beginTextEditing(

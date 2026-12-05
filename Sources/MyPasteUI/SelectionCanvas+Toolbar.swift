@@ -15,6 +15,54 @@ extension SelectionCanvasView {
         toolbar?.isHidden = false
         layoutToolbar()
         updateToolbarState()
+        playToolbarAppearanceAnimation()
+    }
+
+    /// 工具栏出现动效：淡入 + 轻微上浮。
+    ///
+    /// 模型终态必须是 opacity 1（`fadeIn` 只负责过程表现），
+    /// 否则动画结束后工具栏会停在透明状态。
+    func playToolbarAppearanceAnimation() {
+        guard let toolbar, let layer = toolbar.layer else { return }
+        // 清掉可能残留的淡出：fadeOut 用 fillMode = .forwards 收尾，
+        // 不移除就会把图层一直钉在透明态，工具栏再也看不见
+        layer.removeAllAnimations()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.opacity = 1
+        CATransaction.commit()
+        UITheme.Motion.fadeIn(layer, duration: UITheme.Motion.control, distance: 6)
+    }
+
+    /// 工具栏隐藏动效：淡出后真正隐藏。
+    ///
+    /// 用延迟隐藏而不是直接 `isHidden = true`：直接切会让工具栏「啪」地消失。
+    /// 淡出期间工具栏仍可交互（0.12s 极短），不影响操作节奏。
+    func hideToolbar(animated: Bool = true) {
+        guard let toolbar, let layer = toolbar.layer else {
+            self.toolbar?.isHidden = true
+            return
+        }
+        guard animated else {
+            layer.removeAllAnimations()
+            layer.opacity = 1
+            toolbar.isHidden = true
+            return
+        }
+        layer.removeAnimation(forKey: "mypaste.fadeIn")
+        layer.removeAnimation(forKey: "mypaste.slideIn")
+        UITheme.Motion.fadeOut(layer, duration: UITheme.Motion.controlDismiss) { [weak self, weak toolbar, weak layer] in
+            guard let self, let toolbar, let layer, toolbar === self.toolbar else { return }
+            // 淡出途中又显示了：残留动画已被清掉，此时不能再把工具栏关掉
+            guard layer.animationKeys()?.contains("mypaste.fadeOut") == true else { return }
+            toolbar.isHidden = true
+            layer.removeAnimation(forKey: "mypaste.fadeOut")
+            // 复位模型值：下次显示时从 1 起步，避免二次淡入仍停在透明
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.opacity = 1
+            CATransaction.commit()
+        }
     }
 
     func layoutToolbar() {

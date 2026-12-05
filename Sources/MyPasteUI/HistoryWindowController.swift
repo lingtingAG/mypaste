@@ -4,9 +4,10 @@ import ImageIO
 import MyPasteCore
 import UniformTypeIdentifiers
 
-private final class HistoryCardView: NSView {
+final class HistoryCardView: NSView {
     let entry: HistoryEntry
-    let index: Int
+    /// 卡片在网格中的序号：增量更新时序号会变（前面的记录被删），所以要可写
+    var index: Int
     var isSelectedState = false {
         didSet { needsDisplay = true }
     }
@@ -161,7 +162,7 @@ private final class HistoryCardView: NSView {
     }
 }
 
-private final class HistoryGridView: NSView {
+final class HistoryGridView: NSView {
     // 卡片布局参数的唯一来源，控制器与自身 layout 共用，避免两处硬编码漂移
     static let cardSize = CGSize(width: 210, height: 176)
     static let gap: CGFloat = 14
@@ -173,16 +174,36 @@ private final class HistoryGridView: NSView {
 
     override var isFlipped: Bool { true }
 
+    /// 增量更新网格：**复用**已有卡片视图，只新建新增的、移除删除的。
+    ///
+    /// 之前每次刷新都销毁并新建全部 N 个卡片（每个重建 tracking area、跑 DateFormatter），
+    /// 历史窗口开着时每截一张图就会重建 50 个视图。复用后单次刷新的开销与**变化量**成正比。
     func rebuild(entries: [HistoryEntry], thumbnailProvider: (HistoryEntry) -> NSImage?) {
-        cards.forEach { $0.removeFromSuperview() }
-        cards.removeAll()
-        for (index, entry) in entries.enumerated() {
-            let card = HistoryCardView(entry: entry, index: index, thumbnail: thumbnailProvider(entry))
-            card.onSelect = { [weak self] index in self?.onSelect?(index) }
-            card.onActivate = { [weak self] index in self?.onActivate?(index) }
-            addSubview(card)
-            cards.append(card)
+        var existingByID: [String: HistoryCardView] = [:]
+        for card in cards {
+            existingByID[card.entry.id] = card
         }
+        var rebuilt: [HistoryCardView] = []
+        rebuilt.reserveCapacity(entries.count)
+        for (index, entry) in entries.enumerated() {
+            if let reused = existingByID.removeValue(forKey: entry.id) {
+                // 复用的卡片：序号可能变了（前面的记录被删），更新即可
+                reused.index = index
+                reused.thumbnail = reused.thumbnail ?? thumbnailProvider(entry)
+                rebuilt.append(reused)
+            } else {
+                let card = HistoryCardView(entry: entry, index: index, thumbnail: thumbnailProvider(entry))
+                card.onSelect = { [weak self] index in self?.onSelect?(index) }
+                card.onActivate = { [weak self] index in self?.onActivate?(index) }
+                addSubview(card)
+                rebuilt.append(card)
+            }
+        }
+        // 不在新集合里的旧卡片：移出视图树
+        for stale in existingByID.values {
+            stale.removeFromSuperview()
+        }
+        cards = rebuilt
         needsLayout = true
     }
 
@@ -474,7 +495,6 @@ public final class HistoryWindowController: NSObject, NSWindowDelegate {
             loadMissingThumbnailsAsync()
         }
     }
-
     private func cachedThumbnail(for entry: HistoryEntry) -> NSImage? {
         guard let image = thumbnails[entry.id] else { return nil }
         thumbnailOrder.removeAll { $0 == entry.id }

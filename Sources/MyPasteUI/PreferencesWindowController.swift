@@ -53,32 +53,6 @@ enum PrefsTheme {
     }
 }
 
-/// 出现动效：淡入 + 轻微上移。动画只挂在图层上，模型值始终是最终状态，
-/// 离屏快照（`makeSnapshotContentView`）不挂动画，直接渲染最终画面。
-private enum PrefsMotion {
-    static func rise(_ layer: CALayer, delay: CFTimeInterval = 0, distance: CGFloat = 12) {
-        let begin = CACurrentMediaTime() + delay
-        let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = 0
-        fade.toValue = 1
-        fade.duration = 0.34
-        fade.beginTime = begin
-        fade.fillMode = .backwards
-        fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
-
-        let slide = CABasicAnimation(keyPath: "transform.translation.y")
-        slide.fromValue = -distance
-        slide.toValue = 0
-        slide.duration = 0.34
-        slide.beginTime = begin
-        slide.fillMode = .backwards
-        slide.timingFunction = CAMediaTimingFunction(name: .easeOut)
-
-        layer.add(fade, forKey: "prefs.rise.fade")
-        layer.add(slide, forKey: "prefs.rise.slide")
-    }
-}
-
 /// 主题滚动条：覆盖式（不占布局宽度、滚动时才浮现），滑块用主题暖灰而不是系统冷灰。
 /// 系统旧式滚动条是 17pt 宽的灰槽，会挤掉内容区宽度并在暖色窗口里显得突兀。
 ///
@@ -395,7 +369,8 @@ private final class SettingsNavItem: NSView {
             fill = .clear
         }
         CATransaction.begin()
-        CATransaction.setAnimationDuration(animated ? 0.18 : 0)
+        CATransaction.setAnimationDuration(animated ? UITheme.Motion.micro : 0)
+        CATransaction.setAnimationTimingFunction(UITheme.Motion.easeOut)
         layer?.backgroundColor = fill.cgColor
         CATransaction.commit()
         label.textColor = isSelected ? PrefsTheme.accent : PrefsTheme.primaryText
@@ -457,8 +432,8 @@ private final class SettingsSwitch: NSView {
         let height = bounds.height > 1 ? bounds.height : 22
         let knobX = isOn ? width - Self.knobSize - Self.knobInset : Self.knobInset
         CATransaction.begin()
-        CATransaction.setAnimationDuration(animated ? 0.2 : 0)
-        CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
+        CATransaction.setAnimationDuration(animated ? UITheme.Motion.micro : 0)
+        CATransaction.setAnimationTimingFunction(UITheme.Motion.easeOut)
         track.frame = CGRect(x: 0, y: 0, width: width, height: height)
         track.backgroundColor = (isOn ? PrefsTheme.accent : PrefsTheme.switchOff).cgColor
         knob.frame = CGRect(
@@ -544,11 +519,19 @@ private final class SettingsButton: NSButton {
             background = isHovering ? PrefsTheme.secondaryHoverFill : PrefsTheme.secondaryFill
             textColor = PrefsTheme.primaryText
         }
+        let borderWidth: CGFloat = style == .secondary ? 1 : 0
+        if layer?.borderWidth != borderWidth {
+            // borderWidth 不可 GPU 合成，悬停只该过渡底色
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer?.borderWidth = borderWidth
+            layer?.borderColor = PrefsTheme.controlBorder.cgColor
+            CATransaction.commit()
+        }
         CATransaction.begin()
-        CATransaction.setAnimationDuration(animated ? 0.16 : 0)
+        CATransaction.setAnimationDuration(animated ? UITheme.Motion.micro : 0)
+        CATransaction.setAnimationTimingFunction(UITheme.Motion.easeOut)
         layer?.backgroundColor = background.cgColor
-        layer?.borderWidth = style == .secondary ? 1 : 0
-        layer?.borderColor = PrefsTheme.controlBorder.cgColor
         CATransaction.commit()
         attributedTitle = NSAttributedString(
             string: title,
@@ -634,6 +617,8 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
     private var selectedPage: PreferencesPage = .hotkeys
     /// 入场动效开关：离屏快照要直接渲染最终状态
     private var animatesEntrance = true
+    /// 是否已经播过整页错峰入场：首次入场用错峰，页内切换只做整页淡入
+    private var hasPlayedEntrance = false
 
     /// 侧边栏宽度与内容区宽度：窗口 880 宽时卡片与标题都按内容宽度对齐
     private static let sidebarWidth: CGFloat = 208
@@ -683,6 +668,21 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         }
         root.layoutSubtreeIfNeeded()
         return root
+    }
+
+    // MARK: - 测试接口
+
+    /// 测试用：按分页序号切换（等价于侧边栏点击）
+    internal func selectPageForTesting(index: Int, animated: Bool) {
+        ensureWindow()
+        guard let page = PreferencesPage(rawValue: index) else { return }
+        selectPage(page, animated: animated)
+    }
+
+    /// 测试用：设置窗口内容视图（未显示，只用于检查图层与动画）
+    internal func rootViewForTesting() -> NSView? {
+        ensureWindow()
+        return window?.contentView
     }
 
     private func ensureWindow() {
@@ -922,7 +922,13 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
             guard isSelected else { continue }
             scrollView.documentView?.scroll(.zero)
             if animated, animatesEntrance {
-                playPageAnimation(scrollView)
+                if hasPlayedEntrance {
+                    // 页内切换：整页一起轻量淡入，不再逐项错峰（错峰只留给首次入场）
+                    playPageFadeIn(scrollView)
+                } else {
+                    playPageAnimation(scrollView)
+                    hasPlayedEntrance = true
+                }
             }
         }
         for (key, item) in navItems {
@@ -930,20 +936,47 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         }
     }
 
-    /// 分页切换：标题与卡片依次淡入上移
+    /// 分页切换：标题与卡片依次淡入上移（错峰步进取自 `UITheme.Motion`）
     private func playPageAnimation(_ scrollView: NSScrollView) {
         guard let document = scrollView.documentView else { return }
         let animatable = document.subviews.flatMap { $0.subviews }
         for (index, view) in animatable.enumerated() {
             view.wantsLayer = true
             guard let layer = view.layer else { continue }
-            PrefsMotion.rise(layer, delay: Double(index) * 0.035, distance: 10)
+            UITheme.Motion.fadeIn(
+                layer,
+                duration: UITheme.Motion.page,
+                delay: Double(index) * UITheme.Motion.stagger,
+                distance: 10
+            )
         }
     }
 
-    /// 窗口首次出现：侧边栏淡入，当前分页的标题与卡片错峰上移
+    /// 页内切换：整页一次淡入，不逐卡片错峰，避免连续切页时视觉噪声
+    private func playPageFadeIn(_ scrollView: NSScrollView) {
+        // 优先淡入滚动视图自身；它没有图层时退到文档视图（文档视图本来就是整页内容）
+        let target: NSView
+        if scrollView.layer != nil {
+            target = scrollView
+        } else if let document = scrollView.documentView {
+            document.wantsLayer = true
+            target = document
+        } else {
+            return
+        }
+        guard let layer = target.layer else { return }
+        // 模型终态：完全不透明；动画只负责过程表现
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.opacity = 1
+        CATransaction.commit()
+        UITheme.Motion.fadeIn(layer, duration: UITheme.Motion.control)
+    }
+
+    /// 窗口首次出现：当前分页的标题与卡片错峰上移
     private func playEntranceAnimation() {
         guard animatesEntrance else { return }
+        hasPlayedEntrance = true
         if let scrollView = pageScrollViews[selectedPage] {
             playPageAnimation(scrollView)
         }

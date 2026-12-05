@@ -6,15 +6,28 @@ extension SelectionCanvasView {
 
     public override func mouseEntered(with event: NSEvent) {
         session?.activate(canvas: self)
-        cursorPoint = convert(event.locationInWindow, from: nil)
-        updateCursor(at: cursorPoint)
-        needsDisplay = true
+        let previous = cursorPoint
+        let point = convert(event.locationInWindow, from: nil)
+        cursorPoint = point
+        updateCursor(at: point)
+        // 进入画布：旧位置（可能为 nil）到新位置的区域需要重绘
+        invalidateCursor(from: previous, to: point)
     }
 
     public override func mouseExited(with event: NSEvent) {
+        let previous = cursorPoint
+        let oldHighlight = hoveredWindow?.localRect
         cursorPoint = nil
         hoveredWindow = nil
-        needsDisplay = true
+        updateCursor(at: nil)
+        // 离开画布：清掉旧十字线与放大镜
+        if let previous {
+            invalidateCursor(from: previous, to: previous)
+        }
+        // 窗口高亮不在十字线那一横一竖里。不标脏旧矩形的话，高亮会留在画面上
+        if let oldHighlight {
+            invalidateRects([oldHighlight.insetBy(dx: -4, dy: -4)])
+        }
     }
 
     public override func mouseMoved(with event: NSEvent) {
@@ -30,7 +43,9 @@ extension SelectionCanvasView {
             refreshHoveredWindow(at: point)
             invalidateCursor(from: previous, to: point)
         } else if case .drawing = dragState {
-            needsDisplay = true
+            // 绘制中 AppKit 通常发 mouseDragged。这条若走到，十字线与放大镜也要跟着光标走
+            invalidateCursor(from: previous, to: point)
+            invalidateAnnotationPreviewChange(old: previewAnnotation, new: previewAnnotation, selection: selection ?? .zero)
         }
         updateCursor(at: point)
     }

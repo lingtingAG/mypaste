@@ -150,6 +150,16 @@ public final class CaptureSession {
         }
     }
 
+    /// 覆盖层入场：只动窗口透明度。
+    /// 内容图层淡入会透出不透明窗口的黑色背景。模型终态是完全不透明，调用前先把 alpha 设为 0。
+    static func playOverlayAppearanceAnimation(_ window: NSWindow) {
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = UITheme.Motion.control
+            context.timingFunction = UITheme.Motion.easeOut
+            window.animator().alphaValue = 1
+        }
+    }
+
     public func start() {
         guard !isClosed, !capturedScreens.isEmpty else { return }
 
@@ -195,7 +205,12 @@ public final class CaptureSession {
 
         NSApp.activate()
         for window in windows {
+            // 淡窗口透明度，不淡内容图层。窗口是不透明黑底，
+            // 内容图层从 0 淡到 1 会先黑一下再露出截图。
+            // 退出不加淡出：close() 必须同步完成。
+            window.alphaValue = 0
             window.orderFrontRegardless()
+            Self.playOverlayAppearanceAnimation(window)
         }
         let mousePoint = NSEvent.mouseLocation
         let initial = canvases.first(where: { $0.captured.screen.frame.contains(mousePoint) }) ?? canvases.first

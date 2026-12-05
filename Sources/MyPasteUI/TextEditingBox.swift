@@ -57,6 +57,8 @@ final class TextEditingBox: NSView, NSTextFieldDelegate {
         textField.delegate = self
         textField.setAccessibilityLabel("文字输入")
         textField.stringValue = text
+        // 图层化：出现动效（淡入）作用在 layer 上
+        wantsLayer = true
         addSubview(textField)
         updatePlaceholder()
         layoutContents()

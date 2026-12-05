@@ -18,21 +18,33 @@ public protocol EditorToolbarDelegate: AnyObject {
     func toolbar(_ toolbar: EditorToolbarView, perform action: EditorToolbarAction)
 }
 
-private final class ToolbarButton: NSButton {
+final class ToolbarButton: NSButton {
     var isSelectedState = false {
         didSet { updateBackground() }
     }
     var isAccent = false {
         didSet { updateBackground() }
     }
-    /// 引导描边：用户还没用过文字输入时，给文字工具一圈强调色边框
+    /// 引导描边：用户还没用过文字输入时，给文字工具一圈强调色边框。
+    /// 描边保留在图层上（`layer.borderWidth`），但**只在提示状态翻转时**才写 ——
+    /// `borderWidth` 变化不可 GPU 合成、会触发布局，悬停进出不能反复重写它。
     var isHinted = false {
-        didSet { updateBackground() }
+        didSet {
+            updateBackground()
+            needsDisplay = true
+        }
     }
 
     private var isHovering = false {
         didSet { updateBackground() }
     }
+    /// 测试用：驱动悬停态，验证悬停不会重写提示描边
+    var isHoveringForTesting: Bool {
+        get { isHovering }
+        set { isHovering = newValue }
+    }
+    /// 最近一次已写入图层的引导描边状态：只有它真的翻转时才改 `borderWidth`
+    private var appliedHintState = false
     private var trackingAreaRef: NSTrackingArea?
 
     init(symbolNames: [String], tooltip: String, accessibilityLabel: String) {
@@ -102,19 +114,60 @@ private final class ToolbarButton: NSButton {
         addCursorRect(bounds, cursor: .arrow)
     }
 
-    private func updateBackground() {
+    /// 底色（强调 / 选中 / 悬停 / 默认）走 `layer.backgroundColor`，并用 `CATransaction` 做过渡。
+    ///
+    /// 只对真正变化的颜色做动画：目标色与当前色相同时直接跳过，
+    /// 否则每次状态刷新都会触发一次无谓的隐式动画。
+    func updateBackground() {
         guard let layer else { return }
+        let target: CGColor
         if isAccent {
-            layer.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(isHovering ? 0.95 : 0.85).cgColor
+            target = NSColor.controlAccentColor.withAlphaComponent(isHovering ? 0.95 : 0.85).cgColor
         } else if isSelectedState {
-            layer.backgroundColor = UITheme.selectedFill.cgColor
+            target = UITheme.selectedFill.cgColor
         } else if isHovering {
-            layer.backgroundColor = UITheme.hoverFill.cgColor
+            target = UITheme.hoverFill.cgColor
         } else {
-            layer.backgroundColor = NSColor.clear.cgColor
+            target = NSColor.clear.cgColor
         }
+        updateHintStroke(on: layer)
+        guard let current = layer.backgroundColor else {
+            // 首次赋值没有起点色，直接落值（否则会从黑色淡入）
+            layer.backgroundColor = target
+            return
+        }
+        guard current != target else { return }
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(UITheme.Motion.micro)
+        CATransaction.setAnimationTimingFunction(UITheme.Motion.easeOut)
+        layer.backgroundColor = target
+        CATransaction.commit()
+    }
+
+    /// 引导描边：只在**提示状态真正翻转**时写 `layer.borderWidth`。
+    ///
+    /// `borderWidth` 变化不可 GPU 合成、且会触发布局，所以既不能拿来做动画，
+    /// 也不能每次状态刷新都重写（悬停进出都会写一次 = 每次都触发布局）。
+    /// 保持在图层上（而不是挪进 `draw(_:)` 自绘）是为了让绘制结果与既有版本逐像素一致。
+    private func updateHintStroke(on layer: CALayer) {
+        guard appliedHintState != isHinted else { return }
+        appliedHintState = isHinted
         layer.borderWidth = isHinted ? 1 : 0
         layer.borderColor = isHinted ? NSColor.controlAccentColor.withAlphaComponent(0.9).cgColor : nil
+    }
+
+    /// 可用态（撤销 / 重做）的透明度过渡。
+    ///
+    /// 动 `layer.opacity` 而不是 `alphaValue`：后者会改变 NSButton 自身的绘制路径。
+    func setEnabledOpacity(_ value: CGFloat) {
+        guard let layer else { return }
+        let target = Float(value)
+        guard abs(layer.opacity - target) >= 0.001 else { return }
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(UITheme.Motion.micro)
+        CATransaction.setAnimationTimingFunction(UITheme.Motion.easeOut)
+        layer.opacity = target
+        CATransaction.commit()
     }
 }
 
@@ -472,6 +525,10 @@ public final class EditorToolbarView: NSView {
             + toolButtons.values.map { $0.toolTip ?? "" }
     }
 
+    /// 撤销 / 重做按钮（回归测试：不可用态的透明度过渡）
+    var undoButtonForTesting: ToolbarButton { undoButton }
+    var redoButtonForTesting: ToolbarButton { redoButton }
+
     public override func layout() {
         super.layout()
         // 显式给阴影路径：否则 CALayer 要按内容 alpha 逐帧推算阴影
@@ -518,9 +575,9 @@ public final class EditorToolbarView: NSView {
         drawOptionsStack.isHidden = textContext
         textOptionsStack.isHidden = !textContext
         undoButton.isEnabled = canUndo
-        undoButton.alphaValue = canUndo ? 1 : 0.35
+        undoButton.setEnabledOpacity(canUndo ? 1 : 0.35)
         redoButton.isEnabled = canRedo
-        redoButton.alphaValue = canRedo ? 1 : 0.35
+        redoButton.setEnabledOpacity(canRedo ? 1 : 0.35)
     }
 
     private func setupLayout() {

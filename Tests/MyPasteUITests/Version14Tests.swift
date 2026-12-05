@@ -125,6 +125,10 @@ final class Version14Tests: XCTestCase {
 
         let expectedDisplay = displayPixelCount(for: window)
         XCTAssertEqual(pin.originalPixelCount, originalPixels)
+        // 显示位图改为后台重采样产出：先等它真的就绪，再断言尺寸。
+        // 位图就绪前 displayPixelCount 为 0，不能用来判断就绪；用 hasDisplayImage。
+        waitUntil(5) { pin.hasDisplayImage }
+        XCTAssertTrue(pin.hasDisplayImage, "后台重采样完成后应产出显示位图")
         XCTAssertEqual(pin.displayPixelCount, expectedDisplay)
         XCTAssertLessThan(pin.displayPixelCount, originalPixels)
         waitUntil(5) { pin.ownedFileURL != nil }
@@ -161,6 +165,8 @@ final class Version14Tests: XCTestCase {
             originalFileURL: url
         )
         let window = try XCTUnwrap(pin.window)
+        waitUntil(5) { pin.hasDisplayImage }
+        XCTAssertTrue(pin.hasDisplayImage, "后台重采样完成后应产出显示位图")
         XCTAssertEqual(pin.displayPixelCount, displayPixelCount(for: window))
         XCTAssertLessThan(pin.displayPixelCount, originalPixels)
         waitUntil(5) { pin.ownedFileURL != nil && pin.ownedFileURL?.path.hasPrefix(pinRoot.path) == true }
@@ -214,6 +220,8 @@ final class Version14Tests: XCTestCase {
         XCTAssertEqual(pin.retainedOriginalPixelCount, 200 * 100)
         pin.attachOriginalFile(url)
         XCTAssertEqual(pin.retainedOriginalPixelCount, 0)
+        waitUntil(5) { pin.hasDisplayImage }
+        XCTAssertTrue(pin.hasDisplayImage, "后台重采样完成后应产出显示位图")
         XCTAssertGreaterThan(pin.displayPixelCount, 0)
     }
 
@@ -1022,6 +1030,9 @@ final class Version14Tests: XCTestCase {
             pointSize: CGSize(width: 200, height: 150),
             backingScale: 1
         )
+        // 首帧同步产出。接下来这次重建必须留在后台：返回时仍是上一张位图
+        waitUntil(5) { backing.currentDisplayImage != nil }
+        XCTAssertNotNil(backing.currentDisplayImage, "首帧应同步产出显示位图")
         XCTAssertEqual(backing.displayPixelCount, 200 * 150)
 
         backing.rebuildDisplay(pointSize: CGSize(width: 100, height: 75), backingScale: 1)

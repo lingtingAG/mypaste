@@ -74,20 +74,30 @@ public enum Geometry {
         ]
     }
 
+    /// 手柄热区命中的固定顺序：角优先于边，避免 tolerance 重叠时命中结果不确定。
+    ///
+    /// 命中判定在**高频路径**上（每次鼠标移动都要问一次），
+    /// 所以这里逐个算矩形立即判定，不构造 Dictionary 也不构造数组（零分配）。
     public static func handleHit(at point: CGPoint, in rect: CGRect, tolerance: CGFloat = 7) -> ResizeHandle? {
         guard rect.width > 0, rect.height > 0 else { return nil }
-        // 有序遍历：角热区优先于边，避免 tolerance 重叠时命中结果不确定
-        let rects = handleRects(for: rect)
-        let order: [ResizeHandle] = [
-            .topLeft, .topRight, .bottomLeft, .bottomRight,
-            .top, .bottom, .left, .right,
-        ]
-        for handle in order {
-            guard let hitRect = rects[handle] else { continue }
-            if hitRect.insetBy(dx: -tolerance, dy: -tolerance).contains(point) {
-                return handle
-            }
+        // 与 handleRects(for:size: 7) 同口径：边长 7、居中于手柄锚点
+        let side: CGFloat = 7
+        let half = side / 2
+        func square(_ x: CGFloat, _ y: CGFloat) -> CGRect {
+            CGRect(x: x - half, y: y - half, width: side, height: side)
         }
+        func hits(_ hitRect: CGRect) -> Bool {
+            hitRect.insetBy(dx: -tolerance, dy: -tolerance).contains(point)
+        }
+        // 角优先于边，顺序与旧实现一致
+        if hits(square(rect.minX, rect.minY)) { return .topLeft }
+        if hits(square(rect.maxX, rect.minY)) { return .topRight }
+        if hits(square(rect.minX, rect.maxY)) { return .bottomLeft }
+        if hits(square(rect.maxX, rect.maxY)) { return .bottomRight }
+        if hits(square(rect.midX, rect.minY)) { return .top }
+        if hits(square(rect.midX, rect.maxY)) { return .bottom }
+        if hits(square(rect.minX, rect.midY)) { return .left }
+        if hits(square(rect.maxX, rect.midY)) { return .right }
         return nil
     }
 

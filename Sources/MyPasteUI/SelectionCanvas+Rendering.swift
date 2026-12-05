@@ -19,16 +19,28 @@ extension SelectionCanvasView {
         }
 
         if let hoveredWindow, selection == nil {
-            drawWindowHighlight(hoveredWindow, in: context)
+            // 窗口高亮的标题胶囊宽度依赖标题测量，用保守外扩矩形判交：
+            // 宁可多画一次，也不要因为估算过窄而漏画标题
+            if dirtyRect.intersects(conservativeWindowHighlightRect(hoveredWindow)) {
+                drawWindowHighlight(hoveredWindow, in: context)
+            }
         }
 
         if let selection {
-            drawSelectionAnnotations(selection, in: context)
-            drawSelectionChrome(selection, in: context)
-            drawSelectedTextChrome(in: context)
+            // 选区外的内容与本次重绘无关时整块跳过：标注位图的重建是这里最贵的一步
+            if dirtyRect.intersects(selection) {
+                drawSelectionAnnotations(selection, in: context)
+            }
+            if dirtyRect.intersects(selection.insetBy(dx: -10, dy: -10)) {
+                drawSelectionChrome(selection, in: context)
+                drawSelectedTextChrome(in: context)
+            }
             // 拖选 / 手柄缩放 / 移动过程中也要看到实时尺寸与坐标，松手前就能对齐
             if tool != .text {
-                drawSizeBadge(for: selection, in: context)
+                let badge = sizeBadgeLayout(for: selection).pill
+                if dirtyRect.intersects(badge.insetBy(dx: -2, dy: -2)) {
+                    drawSizeBadge(for: selection, in: context)
+                }
             }
         }
 
@@ -37,11 +49,44 @@ extension SelectionCanvasView {
                 drawCrosshair(at: cursorPoint, in: context)
             }
             if shouldDrawMagnifier {
-                drawMagnifier(at: cursorPoint, in: context)
+                let loupe = Self.magnifierUnionRect(for: cursorPoint, in: bounds.size)
+                if dirtyRect.intersects(loupe.insetBy(dx: -2, dy: -2)) {
+                    drawMagnifier(at: cursorPoint, in: context)
+                }
             }
         }
 
         drawToast(in: context)
+    }
+
+    /// 窗口高亮的判交包围盒：填充矩形 + 标题胶囊的精确并集。
+    /// 胶囊宽度由标题实测得出、且可能被右缘 clamp 左移，不能用固定余量估算。
+    private func conservativeWindowHighlightRect(_ window: DetectedWindow) -> CGRect {
+        guard let geometry = windowHighlightGeometry(window) else { return .null }
+        return geometry.rect.union(geometry.pill).insetBy(dx: -2, dy: -2)
+    }
+
+    /// 窗口高亮的填充矩形与标题胶囊：绘制与脏区判交共用同一套几何，避免常量漂移漏画。
+    private func windowHighlightGeometry(_ window: DetectedWindow) -> (rect: CGRect, pill: CGRect)? {
+        let rect = window.localRect.intersection(bounds)
+        guard !rect.isNull else { return nil }
+        let font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: NSColor.white,
+        ]
+        let size = (window.title as NSString).size(withAttributes: attributes)
+        let pill = CGRect(
+            x: rect.minX + 8,
+            y: rect.minY + 8,
+            width: min(size.width + 18, bounds.width - 12),
+            height: size.height + 9
+        )
+        var pillOrigin = pill.origin
+        if pill.maxX > bounds.maxX - 6 {
+            pillOrigin.x = bounds.maxX - pill.width - 6
+        }
+        return (rect, CGRect(origin: pillOrigin, size: pill.size))
     }
 
     var isCreatingSelection: Bool {
@@ -102,12 +147,16 @@ extension SelectionCanvasView {
             // 选区移动/缩放中：缓存键必然失配（马赛克/模糊按 origin 采样底图），
             // 直接实时绘制，省掉每个鼠标事件重建整张选区位图的分配与拷贝；
             // 绘制顺序与像素输出与缓存路径完全一致（都走 AnnotationRenderer）
+            //
+            // 模糊走 preview 质量：正式的高斯模糊每帧要付一次 CoreImage 的 GPU 回读
+            // （实测占单帧成本 99%），拖动期用降采样近似，停止拖动后自动切回正式质量。
             AnnotationRenderer.draw(
                 annotations: visibleAnnotations,
                 in: context,
                 selectionSize: selection.size,
                 source: source,
-                effectCache: effectCache
+                effectCache: effectCache,
+                quality: .preview
             )
         } else if let movingText = movingAnnotationOverlay {
             // 拖动中的文字：已提交集合切成前后两段分别缓存，
@@ -126,9 +175,16 @@ extension SelectionCanvasView {
             if let headTile {
                 drawAnnotationTile(headTile.image, origin: headTile.origin, in: context)
             }
-            // 拖动中的文字走像素空间渲染：与已提交位图、导出同一 CTM，
-            // 否则字形抗锯齿会有细微差异（所见即所得要求逐像素一致）
-            if let textTile = renderAnnotationTile([movingText], selection: selection, source: source) {
+            // 拖动中的标注走像素空间渲染：与已提交位图、导出同一 CTM，
+            // 否则字形抗锯齿会有细微差异（所见即所得要求逐像素一致）。
+            // 模糊在拖动期用 preview：矩形每帧都在变，正式高斯模糊的回读会落在拖动帧上。
+            // 文字不看 quality，松手后模糊由正式缓存重绘，与导出一致。
+            if let textTile = renderAnnotationTile(
+                [movingText],
+                selection: selection,
+                source: source,
+                quality: .preview
+            ) {
                 drawAnnotationTile(textTile.image, origin: textTile.origin, in: context)
             }
             let (tailTile, tailCache) = annotationTileLayer(
@@ -148,11 +204,13 @@ extension SelectionCanvasView {
             }
         }
         if let previewAnnotation {
+            // 正在画的模糊矩形每帧都变，走 preview，松手提交后再用正式质量
             AnnotationRenderer.draw(
                 annotation: previewAnnotation,
                 in: context,
                 source: source,
-                effectCache: effectCache
+                effectCache: effectCache,
+                quality: .preview
             )
         }
         context.restoreGState()
@@ -262,7 +320,8 @@ extension SelectionCanvasView {
     func renderAnnotationTile(
         _ annotations: [Annotation],
         selection: CGRect,
-        source: RenderSource
+        source: RenderSource,
+        quality: AnnotationRenderer.Quality = .final
     ) -> (image: CGImage, origin: CGPoint)? {
         guard !annotations.isEmpty else { return nil }
         let scale = captured.scale
@@ -300,7 +359,8 @@ extension SelectionCanvasView {
                 annotation: annotation,
                 in: context,
                 source: source,
-                effectCache: effectCache
+                effectCache: effectCache,
+                quality: quality
             )
         }
         guard let image = context.makeImage() else { return nil }
@@ -363,7 +423,6 @@ extension SelectionCanvasView {
         }
         _ = context
     }
-
     func drawSelectedTextChrome(in context: CGContext) {
         guard textEditingBox == nil, let selection else { return }
         // 只有移动工具下才画选中框与缩放手柄：绘制工具里画出来也无法操作，
@@ -413,8 +472,9 @@ extension SelectionCanvasView {
         // 尺寸是主信息，坐标是辅助信息：字号与透明度拉开层级
         let sizeText = "\(width) × \(height)"
         let originText = "@ \(Int(pixelRect.origin.x)), \(Int(pixelRect.origin.y))"
-        let sizeFont = UITheme.monospacedFont(size: 11.5, weight: .semibold)
-        let originFont = UITheme.monospacedFont(size: 10.5, weight: .regular)
+        // 字体与测量走缓存：拖选时每帧要算 3 遍，实测每次 ≈ 0.047 ms
+        let sizeFont = RenderFontCache.font(size: 11.5, weight: .semibold)
+        let originFont = RenderFontCache.font(size: 10.5, weight: .regular)
         let sizeAttributes: [NSAttributedString.Key: Any] = [
             .font: sizeFont,
             .foregroundColor: UITheme.primaryText,
@@ -423,8 +483,8 @@ extension SelectionCanvasView {
             .font: originFont,
             .foregroundColor: UITheme.secondaryText,
         ]
-        let sizeSize = (sizeText as NSString).size(withAttributes: sizeAttributes)
-        let originSize = (originText as NSString).size(withAttributes: originAttributes)
+        let sizeSize = RenderFontCache.measure(sizeText, font: sizeFont)
+        let originSize = RenderFontCache.measure(originText, font: originFont)
         let gap: CGFloat = 10
         let paddingX: CGFloat = 9
         let pillSize = CGSize(
@@ -468,8 +528,8 @@ extension SelectionCanvasView {
     }
 
     func drawWindowHighlight(_ window: DetectedWindow, in context: CGContext) {
-        let rect = window.localRect.intersection(bounds)
-        guard !rect.isNull else { return }
+        guard let geometry = windowHighlightGeometry(window) else { return }
+        let rect = geometry.rect
         NSColor.controlAccentColor.withAlphaComponent(0.12).setFill()
         rect.fill()
         NSColor.controlAccentColor.withAlphaComponent(0.95).setStroke()
@@ -477,28 +537,11 @@ extension SelectionCanvasView {
         path.lineWidth = 2
         path.stroke()
 
-        let font = NSFont.systemFont(ofSize: 11, weight: .medium)
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: NSColor.white,
-        ]
-        let title = window.title
-        let size = (title as NSString).size(withAttributes: attributes)
-        let pill = CGRect(
-            x: rect.minX + 8,
-            y: rect.minY + 8,
-            width: min(size.width + 18, bounds.width - 12),
-            height: size.height + 9
-        )
-        var pillOrigin = pill.origin
-        if pill.maxX > bounds.maxX - 6 {
-            pillOrigin.x = bounds.maxX - pill.width - 6
-        }
         UITheme.drawBadge(
-            text: title,
-            font: font,
+            text: window.title,
+            font: NSFont.systemFont(ofSize: 11, weight: .medium),
             textColor: NSColor.white,
-            in: CGRect(origin: pillOrigin, size: pill.size),
+            in: geometry.pill,
             fill: NSColor.controlAccentColor.withAlphaComponent(0.94),
             insets: CGSize(width: 9, height: 4.5)
         )
@@ -742,16 +785,19 @@ extension SelectionCanvasView {
         let textWidth = max(40, textMaxX - textMinX)
         NSGraphicsContext.saveGraphicsState()
         NSBezierPath(rect: infoRect.insetBy(dx: 6, dy: 4)).addClip()
-        let hexFont = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .semibold)
+        // 字体与颜色文案走缓存：放大镜跟随光标每帧重绘，
+        // 实测字体创建 ≈ 0.018 ms/次、颜色格式化同量级
+        let hexFont = RenderFontCache.monospacedSystemFont(size: 11.5, weight: .semibold)
         let hexAttributes: [NSAttributedString.Key: Any] = [
             .font: hexFont,
             .foregroundColor: NSColor.white,
         ]
-        (color.hexString.uppercased() as NSString).draw(
+        let colorText = RenderColorTextCache.displayText(for: color)
+        (colorText.hexUpper as NSString).draw(
             in: CGRect(x: textMinX, y: infoRect.minY + 4, width: textWidth, height: 14),
             withAttributes: hexAttributes
         )
-        let metaFont = NSFont.monospacedSystemFont(ofSize: 9.5, weight: .regular)
+        let metaFont = RenderFontCache.monospacedSystemFont(size: 9.5, weight: .regular)
         let metaAttributes: [NSAttributedString.Key: Any] = [
             .font: metaFont,
             .foregroundColor: NSColor.white.withAlphaComponent(0.5),
@@ -761,7 +807,7 @@ extension SelectionCanvasView {
             in: CGRect(x: textMinX, y: infoRect.minY + 20, width: textWidth, height: 12),
             withAttributes: metaAttributes
         )
-        (color.rgbDescription as NSString).draw(
+        (colorText.rgb as NSString).draw(
             in: CGRect(x: textMinX, y: infoRect.minY + 33, width: textWidth, height: 12),
             withAttributes: metaAttributes
         )

@@ -49,11 +49,14 @@ public enum ImageComposer {
         )
         AnnotationRenderer.drawImageTopLeft(cropped, in: canvasRect, in: context)
         let source = RenderSource(image: cropped, originInImage: .zero, pixelsPerPoint: screenScale)
+        // 导出走自己的 CIContext。默认参数是预览那一份，不传的话后台合成会和主线程预览抢同一个 context
         AnnotationRenderer.draw(
             annotations: annotations,
             in: context,
             selectionSize: selectionRect.size,
-            source: source
+            source: source,
+            ciContext: AnnotationRenderer.exportCIContext,
+            quality: .final
         )
         return context.makeImage()
     }

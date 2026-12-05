@@ -53,6 +53,13 @@ final class PinContentView: NSView {
         wantsLayer = true
         layer?.cornerRadius = 4
         layer?.masksToBounds = false
+        // 后台重采样完成后位图才可用：收到通知就重画（回调在主线程）
+        backing.onDisplayReady = { [weak self] in
+            self?.needsDisplay = true
+        }
+        if backing.currentDisplayImage != nil {
+            needsDisplay = true
+        }
         hideFeedback = { title, detail in
             AppNotice.show(title: title, detail: detail, duration: 2.5, dedupe: false)
         }
@@ -80,13 +87,29 @@ final class PinContentView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
         let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 4, yRadius: 4)
-        NSColor.black.setFill()
+        let display = backing.currentDisplayImage
+        // 未上屏的离屏渲染（快照 / 预览）：后台重采样还没回来，按旧路径同步重采样一份，
+        // 结果与上屏终态一致；已上屏时用中性灰占位，避免主线程同步整图缩放
+        let offscreenFallback = display == nil && window?.isVisible != true
+            ? backing.offscreenDisplayImage(
+                pointSize: bounds.size,
+                backingScale: window?.backingScaleFactor ?? 2
+            )
+            : nil
+        if display == nil, offscreenFallback == nil {
+            // 显示位图还在后台重采样：中性灰占位，看起来像"图像加载中"而不是"渲染出错"
+            NSColor(calibratedWhite: 0.18, alpha: 1).setFill()
+        } else {
+            NSColor.black.setFill()
+        }
         path.fill()
         context.saveGState()
         path.addClip()
         context.interpolationQuality = isInteractivelyResizing ? .none : .high
-        if let display = backing.currentDisplayImage {
+        if let display {
             AnnotationRenderer.drawImageTopLeft(display, in: bounds, in: context)
+        } else if let offscreenFallback {
+            AnnotationRenderer.drawImageTopLeft(offscreenFallback, in: bounds, in: context)
         }
         context.restoreGState()
 
@@ -126,6 +149,14 @@ final class PinContentView: NSView {
                 withAttributes: attributes
             )
         }
+    }
+
+    /// 贴图出现：轻微上移 + 淡入。模型终态先设好，动画只负责过程表现。
+    /// 只动 opacity / transform，不碰 borderWidth（不可 GPU 合成，会触发布局）。
+    func playAppearAnimation() {
+        guard let layer else { return }
+        layer.opacity = 1
+        UITheme.Motion.fadeIn(layer, duration: UITheme.Motion.panel, distance: 8)
     }
 
     /// 拖拽 / 滚轮连续缩放时只改窗口 frame：`display: false` 跳过立即绘制，
@@ -572,8 +603,17 @@ final class PinContentView: NSView {
         applySettledFrame(CGRect(x: origin.x, y: origin.y, width: width, height: height))
     }
 
-    @objc private func setOpacity(_ sender: NSMenuItem) {
-        window?.alphaValue = CGFloat(sender.tag) / 100
+    /// 右键菜单设置不透明度：离散跳变走一段过渡（internal 便于回归测试断言终态）
+    @objc func setOpacity(_ sender: NSMenuItem) {
+        let target = CGFloat(sender.tag) / 100
+        if let window {
+            // 窗口级透明度过渡用 animator：NSWindow.alphaValue 与 layer.opacity 是两套
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = UITheme.Motion.micro
+                context.timingFunction = UITheme.Motion.easeOut
+                window.animator().alphaValue = target
+            }
+        }
         flash("不透明度 \(sender.tag)%")
         if let controller { controller.onGeometryChanged?(controller) }
     }
@@ -637,8 +677,13 @@ public final class PinWindowController: NSWindowController, NSWindowDelegate {
     var isAlwaysOnTop: Bool { content.alwaysOnTop }
     /// 调试 / 测试用：连续缩放期间不做高质量整图重绘
     var isInteractivelyResizing: Bool { content.isInteractivelyResizing }
+    /// 测试用：贴图内容视图（出现动效作用在它的图层上）
+    var contentView: PinContentView { content }
     var retainedOriginalPixelCount: Int { content.backing.retainedOriginalPixelCount }
     var displayPixelCount: Int { content.backing.displayPixelCount }
+    /// 显示位图是否**已经真的产出**：后台重采样完成前 `displayPixelCount` 为 0，
+    /// 断言「位图就绪」要用这个，不能只看像素数
+    var hasDisplayImage: Bool { content.backing.currentDisplayImage != nil }
     var originalPixelCount: Int { content.backing.originalPixelWidth * content.backing.originalPixelHeight }
 
     /// 调试 / 测试用：走与滚轮 / 拖拽缩放相同的帧更新路径
@@ -787,6 +832,7 @@ public final class PinWindowController: NSWindowController, NSWindowDelegate {
     public func show() {
         window?.orderFrontRegardless()
         content.rebuildDisplayForCurrentWindow()
+        content.playAppearAnimation()
     }
 
     public func showWindowIfHidden() {
@@ -824,6 +870,8 @@ public final class PinWindowController: NSWindowController, NSWindowDelegate {
 
     public func closePin() {
         content.cancelPendingDisplayWork()
+        // 关闭不做淡出：用户明确要求贴图立刻消失，
+        // 淡出会推迟窗口关闭与文件删除，容易出现"窗口还在但记录已删"的状态不一致
         guard !didRequestClose else { return }
         didRequestClose = true
         guard let window else {

@@ -27,6 +27,9 @@ public enum AppNotice {
         return lastSignature == signature && now.timeIntervalSince(lastShownAt) < repeatInterval
     }
 
+    /// 测试用：当前提示条面板（只读，不影响生产行为）
+    internal static var panelForTesting: NSPanel? { panel }
+
     public static func show(title: String, detail: String? = nil, duration: TimeInterval = 4.5, dedupe: Bool = true) {
         let signature = title + "\n" + (detail ?? "")
         let now = Date()
@@ -53,10 +56,42 @@ public enum AppNotice {
         )
         panel.setContentSize(size)
         position(panel, size: size)
+
+        // 模型终态 = 完全不透明；淡入动画只负责过程表现。
+        // 上一次可能正在淡出（dismiss 被取消），先清掉残留动画并复位模型值，
+        // 否则提示条会以半透明状态出现，甚至直接看不见。
+        if let layer = view?.layer {
+            layer.removeAllAnimations()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.opacity = 1
+            CATransaction.commit()
+        }
         panel.orderFront(nil)
+        if let layer = view?.layer {
+            UITheme.Motion.fadeIn(layer, duration: UITheme.Motion.control, distance: 6)
+        }
 
         let work = DispatchWorkItem { [weak panel] in
-            panel?.orderOut(nil)
+            guard let panel else { return }
+            guard let layer = (panel.contentView as? NoticeView)?.layer else {
+                panel.orderOut(nil)
+                return
+            }
+            // 淡出：动画跑完再关窗，避免提示条「啪」地消失。
+            // fadeOut 已把当前 opacity 记为起始值（1），动画结束后模型值落到 0，
+            // orderOut 之后再次显示会先复位成 1 再走淡入，不会残留半透明。
+            UITheme.Motion.fadeOut(layer, duration: UITheme.Motion.controlDismiss) { [weak panel, weak layer] in
+                guard let panel, let layer else { return }
+                // 淡出途中又 show 了：残留动画已被清掉，此时不能再把提示条关掉
+                guard layer.animationKeys()?.contains("mypaste.fadeOut") == true else { return }
+                panel.orderOut(nil)
+            }
+            // 模型终态设为 0（此时 fadeOut 已经取过起始值，不影响可见的淡出过程）
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.opacity = 0
+            CATransaction.commit()
         }
         dismissWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: work)
@@ -135,6 +170,14 @@ private final class NoticeView: NSView {
     private var detailText: String?
 
     override var isFlipped: Bool { true }
+
+    /// 图层化：淡入淡出要挂在 layer 上（AppKit 的隐式动画只会作用于 layer）
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     func update(title: String, detail: String?) {
         titleText = title
