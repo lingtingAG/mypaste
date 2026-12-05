@@ -9,10 +9,11 @@ enum MenuBarIcon {
     static let size = NSSize(width: 18, height: 18)
 
     /// 四块标记在 18pt 画布里的包围盒（应用图标按它换算缩放）
-    static let markBox = CGRect(x: 2.4, y: 2.4, width: 13.2, height: 13.2)
-    /// 块间间隙：18pt 下 1.3pt 才能稳定分出四块，更小会糊成一团
-    private static let gap: CGFloat = 1.3
-    private static let cornerRadius: CGFloat = 1.35
+    static let markBox = CGRect(x: 2.1, y: 2.1, width: 13.8, height: 13.8)
+    /// 块间间隙：18pt 下 1.4pt 才能稳定分出四块，更小会糊成一团
+    private static let gap: CGFloat = 1.4
+    /// 圆角：偏大的统一圆角让四块更柔和，与暖色主题的圆润语气一致
+    private static let cornerRadius: CGFloat = 1.7
 
     static func image() -> NSImage {
         let image = NSImage(size: size, flipped: true) { _ in

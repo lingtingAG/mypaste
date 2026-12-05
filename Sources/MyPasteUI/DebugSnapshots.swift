@@ -450,10 +450,11 @@ public enum DebugSnapshots {
         let bodyPath = NSBezierPath(roundedRect: body, xRadius: radius, yRadius: radius)
         NSGraphicsContext.saveGraphicsState()
         bodyPath.addClip()
+        // 陶土橙渐变：与应用内主题强调色（#D97757）同源，暖色底 + 象牙白标记
         NSGradient(colors: [
-            NSColor(srgbRed: 0.45, green: 0.38, blue: 0.98, alpha: 1),
-            NSColor(srgbRed: 0.27, green: 0.22, blue: 0.78, alpha: 1),
-            NSColor(srgbRed: 0.14, green: 0.11, blue: 0.45, alpha: 1),
+            NSColor(srgbRed: 0.906, green: 0.561, blue: 0.420, alpha: 1),
+            NSColor(srgbRed: 0.851, green: 0.467, blue: 0.341, alpha: 1),
+            NSColor(srgbRed: 0.722, green: 0.353, blue: 0.231, alpha: 1),
         ])?.draw(
             from: CGPoint(x: body.minX, y: body.minY),
             to: CGPoint(x: body.maxX, y: body.maxY),
@@ -461,7 +462,7 @@ public enum DebugSnapshots {
         )
         // 顶部高光：显式给起点 / 终点，翻转坐标系下角度方向不直观，容易画反成硬边
         NSGradient(colors: [
-            NSColor.white.withAlphaComponent(0.22),
+            NSColor.white.withAlphaComponent(0.2),
             NSColor.white.withAlphaComponent(0),
         ])?.draw(
             from: CGPoint(x: body.midX, y: body.minY),
@@ -470,7 +471,7 @@ public enum DebugSnapshots {
         )
         NSGraphicsContext.restoreGraphicsState()
 
-        NSColor.white.withAlphaComponent(0.2).setStroke()
+        NSColor.white.withAlphaComponent(0.24).setStroke()
         let border = NSBezierPath(
             roundedRect: body.insetBy(dx: 1, dy: 1),
             xRadius: radius - 1,
@@ -479,13 +480,13 @@ public enum DebugSnapshots {
         border.lineWidth = 2
         border.stroke()
 
-        // 四块标记：MenuBarIcon 的 18pt 画布里可见部分占 13.4pt，
-        // 换算后让标记本体约占图标方块的 55%
+        // 四块标记：MenuBarIcon 的 18pt 画布里可见部分占 13.8pt，
+        // 换算后让标记本体约占图标方块的 57%
         let markSide = body.width * 0.74
         context.saveGState()
         context.translateBy(x: body.midX - markSide / 2, y: body.midY - markSide / 2)
         context.scaleBy(x: markSide / MenuBarIcon.size.width, y: markSide / MenuBarIcon.size.height)
-        NSColor.white.setFill()
+        NSColor(srgbRed: 1.0, green: 0.976, blue: 0.933, alpha: 1).setFill()
         MenuBarIcon.draw(in: context)
         context.restoreGState()
     }
