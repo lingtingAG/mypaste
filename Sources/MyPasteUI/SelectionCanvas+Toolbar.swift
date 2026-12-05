@@ -41,12 +41,12 @@ extension SelectionCanvasView {
             tool: tool,
             color: currentColor,
             lineWidth: currentLineWidth,
-            filled: currentlyFilled,
             fontSize: displayedTextFontSize,
             showsTextOptions: textEditingBox != nil || selectedTextAnnotation != nil,
             isTextEditing: textEditingBox != nil,
             canUndo: !undoStack.isEmpty,
-            canRedo: !redoStack.isEmpty
+            canRedo: !redoStack.isEmpty,
+            highlightsTextTool: !AppSettings.shared.hasUsedTextAnnotation && tool != .text
         )
     }
 
@@ -70,8 +70,6 @@ extension SelectionCanvasView {
             break
         case let .selectLineWidth(width):
             applyLineWidth(width)
-        case .toggleFill:
-            toggleFillShape()
         case .undo:
             undoLastAnnotation()
         case .redo:

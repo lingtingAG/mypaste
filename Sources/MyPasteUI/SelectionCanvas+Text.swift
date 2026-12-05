@@ -161,8 +161,7 @@ extension SelectionCanvasView {
             let annotation = Annotation(
                 kind: .text(origin: origin, string: string, fontSize: fontSize, wrapWidth: wrapWidth),
                 color: color,
-                lineWidth: currentLineWidth,
-                filled: currentlyFilled
+                lineWidth: currentLineWidth
             )
             annotations.append(annotation)
             selectedAnnotationID = annotation.id
@@ -172,6 +171,8 @@ extension SelectionCanvasView {
         currentColor = color
         textEditingToolbarStyle = nil
         tool = .move
+        // 提交过文字就不再弹引导：用户已经知道入口在哪
+        AppSettings.shared.hasUsedTextAnnotation = true
         window?.makeFirstResponder(self)
         updateToolbarState()
         needsDisplay = true

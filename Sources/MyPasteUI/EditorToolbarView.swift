@@ -6,7 +6,6 @@ public enum EditorToolbarAction {
     case selectColor(RGBAColor)
     case selectLineWidth(CGFloat)
     case selectFontSize(CGFloat)
-    case toggleFill
     case undo
     case redo
     case copy
@@ -24,6 +23,10 @@ private final class ToolbarButton: NSButton {
         didSet { updateBackground() }
     }
     var isAccent = false {
+        didSet { updateBackground() }
+    }
+    /// 引导描边：用户还没用过文字输入时，给文字工具一圈强调色边框
+    var isHinted = false {
         didSet { updateBackground() }
     }
 
@@ -102,14 +105,16 @@ private final class ToolbarButton: NSButton {
     private func updateBackground() {
         guard let layer else { return }
         if isAccent {
-            layer.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(isHovering ? 0.95 : 0.82).cgColor
+            layer.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(isHovering ? 0.95 : 0.85).cgColor
         } else if isSelectedState {
-            layer.backgroundColor = NSColor.white.withAlphaComponent(0.22).cgColor
+            layer.backgroundColor = UITheme.selectedFill.cgColor
         } else if isHovering {
-            layer.backgroundColor = NSColor.white.withAlphaComponent(0.11).cgColor
+            layer.backgroundColor = UITheme.hoverFill.cgColor
         } else {
             layer.backgroundColor = NSColor.clear.cgColor
         }
+        layer.borderWidth = isHinted ? 1 : 0
+        layer.borderColor = isHinted ? NSColor.controlAccentColor.withAlphaComponent(0.9).cgColor : nil
     }
 }
 
@@ -364,7 +369,7 @@ private final class ToolbarSeparator: NSView {
     init() {
         super.init(frame: NSRect(x: 0, y: 0, width: 1, height: 18))
         wantsLayer = true
-        layer?.backgroundColor = NSColor.white.withAlphaComponent(0.14).cgColor
+        layer?.backgroundColor = UITheme.panelSeparator.cgColor
         translatesAutoresizingMaskIntoConstraints = false
         widthAnchor.constraint(equalToConstant: 1).isActive = true
         heightAnchor.constraint(equalToConstant: 18).isActive = true
@@ -381,7 +386,6 @@ public final class EditorToolbarView: NSView {
     private let widthButtons: [WidthDotButton]
     private let undoButton: ToolbarButton
     private let redoButton: ToolbarButton
-    private let fillButton: ToolbarButton
     private let fontSizeButton: FontSizeButton
     private let drawOptionsStack = NSStackView()
     private let textOptionsStack = NSStackView()
@@ -418,25 +422,23 @@ public final class EditorToolbarView: NSView {
             tooltip: "重做\(Self.shortcutHint(for: .redo))",
             accessibilityLabel: "重做"
         )
-        fillButton = ToolbarButton(
-            symbolNames: ["square.fill"],
-            tooltip: "填充形状\(Self.shortcutHint(for: .toggleFill))",
-            accessibilityLabel: "填充形状"
-        )
         fontSizeButton = FontSizeButton(fontSize: AppSettings.shared.toolFontSize)
         super.init(frame: NSRect(x: 0, y: 0, width: 544, height: 72))
 
         appearance = NSAppearance(named: .darkAqua)
         wantsLayer = true
-        layer?.cornerRadius = 10
+        layer?.cornerRadius = UITheme.panelCornerRadius
         layer?.masksToBounds = false
+        // 面板投影：工具栏浮在截图内容之上，需要一层阴影才能和内容分离开
+        if let layer {
+            UITheme.applyPanelShadow(to: layer)
+        }
         translatesAutoresizingMaskIntoConstraints = true
         setupLayout()
         update(
             tool: .move,
             color: AppSettings.shared.toolColor,
             lineWidth: AppSettings.shared.toolLineWidth,
-            filled: AppSettings.shared.toolFilled,
             fontSize: AppSettings.shared.toolFontSize,
             showsTextOptions: false,
             isTextEditing: false,
@@ -466,18 +468,23 @@ public final class EditorToolbarView: NSView {
 
     /// 按钮提示文案（回归测试：撤销 / 重做等提示必须来自命令表，不能硬编码）
     var buttonTooltips: [String] {
-        [undoButton, redoButton, fillButton].map { $0.toolTip ?? "" }
+        [undoButton, redoButton].map { $0.toolTip ?? "" }
             + toolButtons.values.map { $0.toolTip ?? "" }
     }
 
+    public override func layout() {
+        super.layout()
+        // 显式给阴影路径：否则 CALayer 要按内容 alpha 逐帧推算阴影
+        layer?.shadowPath = CGPath(
+            roundedRect: bounds,
+            cornerWidth: UITheme.panelCornerRadius,
+            cornerHeight: UITheme.panelCornerRadius,
+            transform: nil
+        )
+    }
+
     public override func draw(_ dirtyRect: NSRect) {
-        let panelRect = bounds.insetBy(dx: 0.5, dy: 0.5)
-        let path = NSBezierPath(roundedRect: panelRect, xRadius: 10, yRadius: 10)
-        NSColor(calibratedRed: 0.075, green: 0.08, blue: 0.09, alpha: 0.95).setFill()
-        path.fill()
-        NSColor.white.withAlphaComponent(0.14).setStroke()
-        path.lineWidth = 1
-        path.stroke()
+        UITheme.drawPanel(in: bounds.insetBy(dx: 0.5, dy: 0.5))
     }
 
     override public func resetCursorRects() {
@@ -488,15 +495,16 @@ public final class EditorToolbarView: NSView {
         tool: Tool,
         color: RGBAColor,
         lineWidth: CGFloat,
-        filled: Bool,
         fontSize: CGFloat,
         showsTextOptions: Bool,
         isTextEditing: Bool,
         canUndo: Bool,
-        canRedo: Bool
+        canRedo: Bool,
+        highlightsTextTool: Bool = false
     ) {
         for (buttonTool, button) in toolButtons {
             button.isSelectedState = buttonTool == tool
+            button.isHinted = highlightsTextTool && buttonTool == .text
         }
         for button in colorButtons {
             button.isSelectedState = button.swatch == color
@@ -505,8 +513,6 @@ public final class EditorToolbarView: NSView {
         for button in widthButtons {
             button.isSelectedState = button.lineWidth == closestWidth
         }
-        fillButton.isSelectedState = filled
-        fillButton.setSymbols([filled ? "square.fill" : "square"], selected: filled)
         fontSizeButton.updateFontSize(fontSize)
         let textContext = tool == .text || showsTextOptions
         drawOptionsStack.isHidden = textContext
@@ -586,9 +592,6 @@ public final class EditorToolbarView: NSView {
             drawOptionsStack.addArrangedSubview(button)
         }
         drawOptionsStack.setCustomSpacing(6, after: widthButtons.last!)
-        fillButton.target = self
-        fillButton.action = #selector(fillClicked)
-        drawOptionsStack.addArrangedSubview(fillButton)
         row2.addArrangedSubview(drawOptionsStack)
 
         textOptionsStack.orientation = .horizontal
@@ -680,10 +683,6 @@ public final class EditorToolbarView: NSView {
         let index = sender.tag - 400
         guard index >= 0, index < Self.widths.count else { return }
         delegate?.toolbar(self, perform: .selectLineWidth(Self.widths[index]))
-    }
-
-    @objc private func fillClicked() {
-        delegate?.toolbar(self, perform: .toggleFill)
     }
 
     @objc private func undoClicked() {

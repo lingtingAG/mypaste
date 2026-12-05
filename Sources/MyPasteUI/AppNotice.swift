@@ -181,9 +181,9 @@ private final class NoticeView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         let bounds = self.bounds
         let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 12, yRadius: 12)
-        NSColor(calibratedWhite: 0.13, alpha: 0.96).setFill()
+        UITheme.panelFill.setFill()
         path.fill()
-        NSColor.white.withAlphaComponent(0.12).setStroke()
+        UITheme.panelStroke.setStroke()
         path.lineWidth = 1
         path.stroke()
 

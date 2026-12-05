@@ -16,7 +16,6 @@ public final class AppSettings {
             prefix + "historyDiskLimitMB": 500,
             prefix + "toolLineWidth": 4.0,
             prefix + "toolFontSize": 20.0,
-            prefix + "toolFilled": false,
             prefix + "toolColor": RGBAColor.red.hexString,
             prefix + "saveFormat": SaveFormat.png.rawValue,
             prefix + "jpegQuality": 0.92,
@@ -79,11 +78,6 @@ public final class AppSettings {
             return value > 0 ? TextMetrics.clampedFontSize(CGFloat(value)) : 20
         }
         set { set(Double(TextMetrics.clampedFontSize(newValue)), key: "toolFontSize") }
-    }
-
-    public var toolFilled: Bool {
-        get { defaults.bool(forKey: prefix + "toolFilled") }
-        set { set(newValue, key: "toolFilled") }
     }
 
     public var toolColor: RGBAColor {
@@ -168,6 +162,12 @@ public final class AppSettings {
     public var hasCompletedWelcome: Bool {
         get { defaults.bool(forKey: prefix + "hasCompletedWelcome") }
         set { set(newValue, key: "hasCompletedWelcome") }
+    }
+
+    /// 是否提交过文字标注：没用过之前，选区建立时给一次文字输入引导、工具栏文字按钮带提示描边
+    public var hasUsedTextAnnotation: Bool {
+        get { defaults.bool(forKey: prefix + "hasUsedTextAnnotation") }
+        set { set(newValue, key: "hasUsedTextAnnotation") }
     }
 
     private func shortcut(forKey key: String) -> Shortcut? {

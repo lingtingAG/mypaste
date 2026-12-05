@@ -198,19 +198,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
 
     public func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
+
+        // 截图与取色：最高频动作放最上面
         addMenuItem(
             to: menu,
             title: "截图",
             symbol: "viewfinder",
             action: #selector(captureRegion),
             shortcut: settings.captureShortcut.displayString
-        )
-        addMenuItem(
-            to: menu,
-            title: "贴图剪贴板",
-            symbol: "pin",
-            action: #selector(pinClipboard),
-            shortcut: settings.pinShortcut.displayString
         )
         addMenuItem(
             to: menu,
@@ -233,19 +228,30 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         delayItem.image = symbolImage("timer")
         menu.addItem(delayItem)
         menu.addItem(.separator())
-        addMenuItem(to: menu, title: "历史记录…", symbol: "clock.arrow.circlepath", action: #selector(showHistory))
-        addMenuItem(to: menu, title: "设置…", symbol: "gearshape", action: #selector(showPreferences))
 
-        let pinItem = NSMenuItem(title: "贴图", action: nil, keyEquivalent: "")
+        // 贴图
+        addMenuItem(
+            to: menu,
+            title: "贴图剪贴板",
+            symbol: "pin",
+            action: #selector(pinClipboard),
+            shortcut: settings.pinShortcut.displayString
+        )
+        let pinItem = NSMenuItem(title: "贴图管理", action: nil, keyEquivalent: "")
         let pinMenu = NSMenu()
         pinMenu.addItem(menuItem(title: "显示全部贴图", symbol: "eye", action: #selector(showAllPins), enabled: pinBoard.count > 0))
         pinMenu.addItem(menuItem(title: "隐藏全部贴图", symbol: "eye.slash", action: #selector(hideAllPins), enabled: pinBoard.visibleCount > 0))
         pinMenu.addItem(menuItem(title: "关闭全部贴图", symbol: "xmark.circle", action: #selector(closeAllPins), enabled: pinBoard.count > 0))
         pinItem.submenu = pinMenu
-        pinItem.image = symbolImage("pin")
+        pinItem.image = symbolImage("square.stack")
         menu.addItem(pinItem)
         menu.addItem(.separator())
 
+        // 窗口与设置
+        addMenuItem(to: menu, title: "历史记录…", symbol: "clock.arrow.circlepath", action: #selector(showHistory))
+        addMenuItem(to: menu, title: "设置…", symbol: "gearshape", action: #selector(showPreferences))
+
+        // 状态提示：权限与快捷键注册失败都属于「需要用户处理」的信息，紧跟设置项
         let permissionTitle = ScreenPermission.isGranted ? "屏幕录制权限：已开启" : "屏幕录制权限：未开启"
         let permissionItem = addMenuItem(
             to: menu,
@@ -291,18 +297,34 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
     ) -> NSMenuItem {
         let item = menuItem(title: title, symbol: symbol, action: action)
         if let shortcut {
-            let attributed = NSMutableAttributedString(attributedString: item.attributedTitle ?? coloredTitle(title, color: .labelColor))
-            attributed.append(NSAttributedString(
-                string: "    \(shortcut)",
-                attributes: [
-                    .font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular),
-                    .foregroundColor: NSColor.secondaryLabelColor,
-                ]
-            ))
-            item.attributedTitle = attributed
+            // 快捷键用右对齐制表位固定在菜单右侧，符号与文字长度不同也不会错位
+            item.attributedTitle = shortcutTitle(title, shortcut: shortcut)
         }
         menu.addItem(item)
         return item
+    }
+
+    /// 菜单项标题 + 右对齐快捷键（段落样式里放一个靠右的制表位）。
+    private func shortcutTitle(_ title: String, shortcut: String) -> NSAttributedString {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.tabStops = [NSTextTab(textAlignment: .right, location: 168, options: [:])]
+        let attributed = NSMutableAttributedString(
+            string: title,
+            attributes: [
+                .font: NSFont.menuFont(ofSize: 0),
+                .foregroundColor: NSColor.labelColor,
+                .paragraphStyle: paragraph,
+            ]
+        )
+        attributed.append(NSAttributedString(
+            string: "\t\(shortcut)",
+            attributes: [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular),
+                .foregroundColor: NSColor.secondaryLabelColor,
+                .paragraphStyle: paragraph,
+            ]
+        ))
+        return attributed
     }
 
     private func menuItem(title: String, symbol: String, action: Selector, enabled: Bool = true) -> NSMenuItem {

@@ -43,8 +43,7 @@ extension SelectionCanvasView {
         return Annotation(
             kind: kind,
             color: currentColor,
-            lineWidth: currentLineWidth,
-            filled: currentlyFilled
+            lineWidth: currentLineWidth
         )
     }
 
@@ -125,8 +124,7 @@ extension SelectionCanvasView {
         return Annotation(
             kind: kind,
             color: currentColor,
-            lineWidth: currentLineWidth,
-            filled: currentlyFilled
+            lineWidth: currentLineWidth
         )
     }
 
@@ -159,8 +157,7 @@ extension SelectionCanvasView {
         let annotation = Annotation(
             kind: .number(center: localPoint, value: next),
             color: currentColor,
-            lineWidth: currentLineWidth,
-            filled: currentlyFilled
+            lineWidth: currentLineWidth
         )
         annotations.append(annotation)
         selectedAnnotationID = annotation.id
@@ -209,7 +206,6 @@ extension SelectionCanvasView {
         guard let selected = selectedAnnotation else { return }
         currentColor = selected.color
         currentLineWidth = selected.lineWidth
-        currentlyFilled = selected.filled
         if case let .text(_, _, fontSize, _) = selected.kind {
             currentFontSize = fontSize
         }

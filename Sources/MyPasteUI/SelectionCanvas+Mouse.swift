@@ -225,6 +225,7 @@ extension SelectionCanvasView {
             pendingWindowSelection = nil
             hoveredWindow = nil
             showToolbar()
+            showTextInputHintIfNeeded()
             window?.makeFirstResponder(self)
 
         case .moving, .resizing:
@@ -334,7 +335,6 @@ extension SelectionCanvasView {
     func selectAnnotation(_ annotation: Annotation) {
         currentColor = annotation.color
         currentLineWidth = annotation.lineWidth
-        currentlyFilled = annotation.filled
         if case let .text(_, _, fontSize, _) = annotation.kind {
             currentFontSize = fontSize
         }

@@ -77,7 +77,6 @@ extension SelectionCanvasView {
         case save
         case pin
         case copyColor
-        case toggleFill
         case fontSize
         case undo
         case redo
@@ -110,7 +109,6 @@ extension SelectionCanvasView {
         (.save, "s", [.command]),
         (.pin, "p", [.command]),
         (.copyColor, "l", [.command]),
-        (.toggleFill, "f", [.command]),
         (.fontSize, "f", [.command, .shift]),
         // 撤销 / 重做与编辑菜单共享同一组合与同一动作，列入表里才能在设置说明中一并列出
         (.undo, "z", [.command]),
@@ -144,8 +142,6 @@ extension SelectionCanvasView {
             requestPin()
         case .copyColor:
             copyColorUnderCursor()
-        case .toggleFill:
-            toggleFillShape()
         case .fontSize:
             toolbar?.presentFontSizeMenu()
         case .undo:
@@ -156,13 +152,6 @@ extension SelectionCanvasView {
         return true
     }
 
-    /// ⌘F：切换形状填充（与工具栏「填充形状」按钮一致）
-    func toggleFillShape() {
-        currentlyFilled.toggle()
-        AppSettings.shared.toolFilled = currentlyFilled
-        applyFill(currentlyFilled)
-    }
-
     func applyLineWidth(_ width: CGFloat) {
         currentLineWidth = width
         AppSettings.shared.toolLineWidth = width
@@ -170,17 +159,6 @@ extension SelectionCanvasView {
         if textEditingBox == nil, let index = styleTargetIndex, annotations[index].lineWidth != width {
             pushUndoSnapshot()
             annotations[index].lineWidth = width
-            needsDisplay = true
-        }
-        updateToolbarState()
-    }
-
-    func applyFill(_ filled: Bool) {
-        currentlyFilled = filled
-        // 文字编辑中不改正在编辑的标注：填充只作用于下一笔
-        if textEditingBox == nil, let index = styleTargetIndex, annotations[index].filled != filled {
-            pushUndoSnapshot()
-            annotations[index].filled = filled
             needsDisplay = true
         }
         updateToolbarState()
@@ -275,6 +253,7 @@ extension SelectionCanvasView {
         selectedAnnotationID = nil
         tool = initialTool
         showToolbar()
+        showTextInputHintIfNeeded()
         needsDisplay = true
     }
 

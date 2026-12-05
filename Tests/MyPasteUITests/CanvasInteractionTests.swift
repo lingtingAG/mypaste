@@ -13,7 +13,6 @@ final class CanvasInteractionTests: XCTestCase {
     private var originalLastTool: Tool = .move
     private var originalToolColor = RGBAColor.red
     private var originalToolLineWidth: CGFloat = 4
-    private var originalToolFilled = false
 
     override func setUp() {
         super.setUp()
@@ -22,7 +21,6 @@ final class CanvasInteractionTests: XCTestCase {
         originalLastTool = AppSettings.shared.lastTool
         originalToolColor = AppSettings.shared.toolColor
         originalToolLineWidth = AppSettings.shared.toolLineWidth
-        originalToolFilled = AppSettings.shared.toolFilled
         // 画布初始工具现在读共享设置，每个测试都从默认的移动工具开始
         AppSettings.shared.lastTool = .move
         let screen = NSScreen.main ?? NSScreen.screens[0]
@@ -45,7 +43,6 @@ final class CanvasInteractionTests: XCTestCase {
         AppSettings.shared.lastTool = originalLastTool
         AppSettings.shared.toolColor = originalToolColor
         AppSettings.shared.toolLineWidth = originalToolLineWidth
-        AppSettings.shared.toolFilled = originalToolFilled
         window?.close()
         canvas = nil
         window = nil
@@ -101,15 +98,12 @@ final class CanvasInteractionTests: XCTestCase {
         canvas.toolbar(EditorToolbarView(), perform: .selectLineWidth(8))
         XCTAssertEqual(canvas.annotations[0].lineWidth, 8, accuracy: 0.01)
 
-        let wasFilled = canvas.annotations[0].filled
-        canvas.toolbar(EditorToolbarView(), perform: .toggleFill)
-        XCTAssertEqual(canvas.annotations[0].filled, !wasFilled)
-
         guard case let .rectangle(rect) = canvas.annotations[0].kind else {
             return XCTFail("Expected rectangle")
         }
-        let center = CGPoint(x: 100 + rect.midX, y: 100 + rect.midY)
-        drag(from: center, to: CGPoint(x: center.x + 40, y: center.y + 20))
+        // 矩形只画边框：拖动必须从描边处起手（避开缩放手柄），点内部不会选中标注
+        let edge = CGPoint(x: 100 + rect.minX + rect.width * 0.25, y: 100 + rect.minY)
+        drag(from: edge, to: CGPoint(x: edge.x + 40, y: edge.y + 20))
         guard case let .rectangle(moved) = canvas.annotations[0].kind else {
             return XCTFail("Expected rectangle")
         }
@@ -192,6 +186,31 @@ final class CanvasInteractionTests: XCTestCase {
         XCTAssertEqual(string, "Hello MyPaste")
         XCTAssertEqual(canvas.tool, .move)
         XCTAssertEqual(canvas.selectedTextID, canvas.annotations[0].id)
+    }
+
+    func testTextInputHintShowsUntilFirstTextIsCommitted() throws {
+        let original = AppSettings.shared.hasUsedTextAnnotation
+        defer { AppSettings.shared.hasUsedTextAnnotation = original }
+        AppSettings.shared.hasUsedTextAnnotation = false
+
+        drag(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 500, y: 400))
+        XCTAssertEqual(canvas.currentToastText, SelectionCanvasView.textInputHintMessage, "首次选区应提示文字输入入口")
+
+        press("t", keyCode: 17, modifiers: .command)
+        click(at: CGPoint(x: 200, y: 200))
+        let box = try XCTUnwrap(canvas.textEditingBox)
+        box.setText("Hello")
+        canvas.commitTextEditing()
+        XCTAssertTrue(AppSettings.shared.hasUsedTextAnnotation, "提交过文字后不再需要引导")
+    }
+
+    func testTextInputHintSkippedAfterFirstUse() {
+        let original = AppSettings.shared.hasUsedTextAnnotation
+        defer { AppSettings.shared.hasUsedTextAnnotation = original }
+        AppSettings.shared.hasUsedTextAnnotation = true
+
+        drag(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 500, y: 400))
+        XCTAssertNil(canvas.currentToastText, "用过文字后不应再弹引导")
     }
 
     func testMultilineTextCommitsAndMatchesExportPreview() throws {
@@ -861,7 +880,6 @@ final class CanvasInteractionTests: XCTestCase {
             tool: .move,
             color: .red,
             lineWidth: 4,
-            filled: false,
             withToolbar: false
         )
         let samplePoint = CGPoint(x: 80, y: 80)
@@ -897,7 +915,6 @@ final class CanvasInteractionTests: XCTestCase {
             tool: .move,
             color: .red,
             lineWidth: 4,
-            filled: false,
             withToolbar: false
         )
         let layer = try XCTUnwrap(canvas.committedAnnotationLayer(for: selection, visibleAnnotations: canvas.annotations))
@@ -942,7 +959,6 @@ final class CanvasInteractionTests: XCTestCase {
             tool: .move,
             color: .red,
             lineWidth: 4,
-            filled: false,
             cursor: CGPoint(x: 200, y: 200),
             withToolbar: false
         )
@@ -1091,27 +1107,6 @@ final class CanvasInteractionTests: XCTestCase {
               case .arrow = selected.kind else {
             return XCTFail("应选中箭头，而不是后画的未填充矩形")
         }
-    }
-
-    func testFillShortcutWhileEditingTextDoesNotModifyAnnotation() throws {
-        drag(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 500, y: 400))
-        press("t", keyCode: 17, modifiers: .command)
-        click(at: CGPoint(x: 200, y: 200))
-        let box = try XCTUnwrap(canvas.textEditingBox)
-        box.setText("Hello MyPaste")
-        canvas.commitTextEditing()
-        XCTAssertEqual(canvas.annotations.count, 1)
-        let filledBefore = canvas.annotations[0].filled
-        let undoBefore = canvas.undoStackCount
-
-        guard case let .text(origin, _, _, _) = canvas.annotations[0].kind else {
-            return XCTFail("Expected text annotation")
-        }
-        canvas.beginTextEditing(at: origin, existing: canvas.annotations[0])
-        XCTAssertNotNil(canvas.textEditingBox)
-        press("f", keyCode: 3, modifiers: .command)
-        XCTAssertEqual(canvas.annotations[0].filled, filledBefore, "文字编辑中的 ⌘F 不应改正在编辑的标注")
-        XCTAssertEqual(canvas.undoStackCount, undoBefore, "文字编辑中的 ⌘F 不应写撤销栈")
     }
 
     func testMovingTextWiderThanSelectionKeepsItInsideSelection() throws {

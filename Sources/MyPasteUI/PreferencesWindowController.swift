@@ -12,10 +12,397 @@ private final class PreferencesRootView: NSView {
     override var isFlipped: Bool { true }
 }
 
+/// 设置窗口的视觉规范：Claude 风格的暖米白浅色主题。
+///
+/// 固定浅色、不跟随系统深色：设置是「阅读与配置」场景，暖底 + 陶土橙强调色比系统灰更耐看；
+/// 截图覆盖层仍保持深色浮层（`UITheme`），两者职责不同，不要混用这里的色值。
+private enum PrefsTheme {
+    static let windowBackground = NSColor(srgbRed: 0.961, green: 0.945, blue: 0.910, alpha: 1)
+    static let sidebarBackground = NSColor(srgbRed: 0.933, green: 0.910, blue: 0.867, alpha: 1)
+    static let cardBackground = NSColor(srgbRed: 1.0, green: 0.994, blue: 0.976, alpha: 1)
+    static let cardBorder = NSColor(srgbRed: 0.886, green: 0.859, blue: 0.800, alpha: 1)
+    static let separator = NSColor(srgbRed: 0.914, green: 0.890, blue: 0.839, alpha: 1)
+    static let primaryText = NSColor(srgbRed: 0.169, green: 0.165, blue: 0.153, alpha: 1)
+    static let secondaryText = NSColor(srgbRed: 0.420, green: 0.396, blue: 0.361, alpha: 1)
+    static let tertiaryText = NSColor(srgbRed: 0.580, green: 0.553, blue: 0.510, alpha: 1)
+    static let accent = NSColor(srgbRed: 0.851, green: 0.467, blue: 0.341, alpha: 1)
+    static let accentPressed = NSColor(srgbRed: 0.776, green: 0.380, blue: 0.247, alpha: 1)
+    static let switchOff = NSColor(srgbRed: 0.800, green: 0.770, blue: 0.710, alpha: 1)
+    /// 次按钮底色：比卡片底深一档的暖米色，放在卡片上才看得出是按钮
+    static let secondaryFill = NSColor(srgbRed: 0.953, green: 0.933, blue: 0.894, alpha: 1)
+    static let secondaryHoverFill = NSColor(srgbRed: 0.914, green: 0.890, blue: 0.839, alpha: 1)
+    static var accentSoft: NSColor { accent.withAlphaComponent(0.14) }
+    static var hoverFill: NSColor { NSColor.black.withAlphaComponent(0.045) }
+
+    static let cardCornerRadius: CGFloat = 12
+    static let controlCornerRadius: CGFloat = 8
+
+    /// 衬线标题：Claude 风格的页面标题用衬线体，正文仍用系统无衬线
+    static func serif(size: CGFloat, weight: NSFont.Weight = .regular) -> NSFont {
+        let base = NSFont.systemFont(ofSize: size, weight: weight)
+        guard let descriptor = base.fontDescriptor.withDesign(.serif) else { return base }
+        return NSFont(descriptor: descriptor, size: size) ?? base
+    }
+}
+
+/// 出现动效：淡入 + 轻微上移。动画只挂在图层上，模型值始终是最终状态，
+/// 离屏快照（`makeSnapshotContentView`）不挂动画，直接渲染最终画面。
+private enum PrefsMotion {
+    static func rise(_ layer: CALayer, delay: CFTimeInterval = 0, distance: CGFloat = 12) {
+        let begin = CACurrentMediaTime() + delay
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0
+        fade.toValue = 1
+        fade.duration = 0.34
+        fade.beginTime = begin
+        fade.fillMode = .backwards
+        fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+
+        let slide = CABasicAnimation(keyPath: "transform.translation.y")
+        slide.fromValue = -distance
+        slide.toValue = 0
+        slide.duration = 0.34
+        slide.beginTime = begin
+        slide.fillMode = .backwards
+        slide.timingFunction = CAMediaTimingFunction(name: .easeOut)
+
+        layer.add(fade, forKey: "prefs.rise.fade")
+        layer.add(slide, forKey: "prefs.rise.slide")
+    }
+}
+
+/// 分组卡片：暖白底板 + 细描边，行之间用内缩分隔线。
+/// 只负责画底板，行内容由调用方用 `addRow` 追加。
+private final class SettingsCardView: NSView {
+    private let stack = NSStackView()
+    private var rowCount = 0
+
+    override var isFlipped: Bool { true }
+
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true
+        translatesAutoresizingMaskIntoConstraints = false
+        layer?.backgroundColor = PrefsTheme.cardBackground.cgColor
+        layer?.cornerRadius = PrefsTheme.cardCornerRadius
+        layer?.borderWidth = 1
+        layer?.borderColor = PrefsTheme.cardBorder.cgColor
+        stack.orientation = .vertical
+        stack.alignment = .width
+        stack.spacing = 0
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            stack.topAnchor.constraint(equalTo: topAnchor),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// 追加一行；第一行之外自动插入分隔线。
+    func addRow(_ view: NSView) {
+        if rowCount > 0 {
+            let rule = NSView()
+            rule.wantsLayer = true
+            rule.layer?.backgroundColor = PrefsTheme.separator.cgColor
+            rule.translatesAutoresizingMaskIntoConstraints = false
+            rule.heightAnchor.constraint(equalToConstant: 1).isActive = true
+            stack.addArrangedSubview(rule)
+            NSLayoutConstraint.activate([
+                rule.leadingAnchor.constraint(equalTo: stack.leadingAnchor, constant: 16),
+                rule.trailingAnchor.constraint(equalTo: stack.trailingAnchor, constant: -16),
+            ])
+        }
+        stack.addArrangedSubview(view)
+        rowCount += 1
+    }
+}
+
+/// 侧边栏导航项：图标 + 标题，选中态用强调色底板，悬停有轻微底色。
+private final class SettingsNavItem: NSView {
+    private let title: String
+    private let symbolName: String
+    private let iconView = NSImageView()
+    private let label = NSTextField(labelWithString: "")
+    private var trackingAreaRef: NSTrackingArea?
+    private var isHovering = false {
+        didSet { updateAppearance(animated: true) }
+    }
+
+    var isSelected = false {
+        didSet { updateAppearance(animated: true) }
+    }
+    var onClick: (() -> Void)?
+
+    override var isFlipped: Bool { true }
+
+    init(title: String, symbolName: String) {
+        self.title = title
+        self.symbolName = symbolName
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = PrefsTheme.controlCornerRadius
+        translatesAutoresizingMaskIntoConstraints = false
+
+        iconView.image = NSImage(
+            systemSymbolName: symbolName,
+            accessibilityDescription: title
+        )?.withSymbolConfiguration(
+            NSImage.SymbolConfiguration(pointSize: 14, weight: .medium)
+        )
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconView.setContentHuggingPriority(.required, for: .horizontal)
+
+        label.stringValue = title
+        label.font = NSFont.systemFont(ofSize: 13, weight: .medium)
+        label.translatesAutoresizingMaskIntoConstraints = false
+
+        addSubview(iconView)
+        addSubview(label)
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 36),
+            iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
+            iconView.widthAnchor.constraint(equalToConstant: 18),
+            label.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 10),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -10),
+        ])
+        updateAppearance(animated: false)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingAreaRef { removeTrackingArea(trackingAreaRef) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingAreaRef = area
+    }
+
+    override func mouseEntered(with event: NSEvent) { isHovering = true }
+    override func mouseExited(with event: NSEvent) { isHovering = false }
+
+    override func mouseDown(with event: NSEvent) { onClick?() }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+
+    private func updateAppearance(animated: Bool) {
+        let fill: NSColor
+        if isSelected {
+            fill = PrefsTheme.accentSoft
+        } else if isHovering {
+            fill = PrefsTheme.hoverFill
+        } else {
+            fill = .clear
+        }
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(animated ? 0.18 : 0)
+        layer?.backgroundColor = fill.cgColor
+        CATransaction.commit()
+        label.textColor = isSelected ? PrefsTheme.accent : PrefsTheme.primaryText
+        iconView.contentTintColor = isSelected ? PrefsTheme.accent : PrefsTheme.secondaryText
+    }
+}
+
+/// 自绘开关：轨道与滑块都是图层，切换时带过渡动画（系统 NSSwitch 无法改成主题强调色）。
+private final class SettingsSwitch: NSView {
+    private static let knobInset: CGFloat = 2
+    private static let knobSize: CGFloat = 18
+
+    private let track = CALayer()
+    private let knob = CALayer()
+
+    var isOn: Bool {
+        didSet { updateLayers(animated: true) }
+    }
+    var onToggle: ((Bool) -> Void)?
+
+    override var intrinsicContentSize: NSSize { NSSize(width: 38, height: 22) }
+
+    init(isOn: Bool) {
+        self.isOn = isOn
+        super.init(frame: NSRect(x: 0, y: 0, width: 38, height: 22))
+        wantsLayer = true
+        translatesAutoresizingMaskIntoConstraints = false
+        track.cornerRadius = 11
+        knob.cornerRadius = Self.knobSize / 2
+        knob.backgroundColor = NSColor.white.cgColor
+        knob.shadowColor = NSColor.black.cgColor
+        knob.shadowOpacity = 0.18
+        knob.shadowRadius = 2
+        knob.shadowOffset = CGSize(width: 0, height: -1)
+        layer?.addSublayer(track)
+        layer?.addSublayer(knob)
+        setAccessibilityLabel("开关")
+        updateLayers(animated: false)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layout() {
+        super.layout()
+        updateLayers(animated: false)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        isOn.toggle()
+        onToggle?(isOn)
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+
+    private func updateLayers(animated: Bool) {
+        let width = bounds.width > 1 ? bounds.width : 38
+        let height = bounds.height > 1 ? bounds.height : 22
+        let knobX = isOn ? width - Self.knobSize - Self.knobInset : Self.knobInset
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(animated ? 0.2 : 0)
+        CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
+        track.frame = CGRect(x: 0, y: 0, width: width, height: height)
+        track.backgroundColor = (isOn ? PrefsTheme.accent : PrefsTheme.switchOff).cgColor
+        knob.frame = CGRect(
+            x: knobX,
+            y: (height - Self.knobSize) / 2,
+            width: Self.knobSize,
+            height: Self.knobSize
+        )
+        CATransaction.commit()
+    }
+}
+
+/// 主题按钮：主按钮是陶土橙实心，次按钮是暖白底 + 描边，悬停都有过渡。
+private final class SettingsButton: NSButton {
+    enum Style {
+        case primary
+        case secondary
+    }
+
+    private let style: Style
+    private var isHovering = false {
+        didSet { updateAppearance(animated: true) }
+    }
+    private var trackingAreaRef: NSTrackingArea?
+
+    init(title: String, style: Style, target: AnyObject?, action: Selector) {
+        self.style = style
+        super.init(frame: .zero)
+        self.title = title
+        isBordered = false
+        bezelStyle = .regularSquare
+        refusesFirstResponder = true
+        wantsLayer = true
+        layer?.cornerRadius = PrefsTheme.controlCornerRadius
+        font = NSFont.systemFont(ofSize: 13, weight: .medium)
+        self.target = target
+        self.action = action
+        translatesAutoresizingMaskIntoConstraints = false
+        updateAppearance(animated: false)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingAreaRef { removeTrackingArea(trackingAreaRef) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingAreaRef = area
+    }
+
+    override func mouseEntered(with event: NSEvent) { isHovering = true }
+    override func mouseExited(with event: NSEvent) { isHovering = false }
+
+    /// 改标题后要重刷主题色：标题颜色是通过 `attributedTitle` 画的，只改 `title` 不会带上颜色
+    func setTitleText(_ text: String) {
+        title = text
+        updateAppearance(animated: false)
+    }
+
+    private func updateAppearance(animated: Bool) {
+        let background: NSColor
+        let textColor: NSColor
+        switch style {
+        case .primary:
+            background = isHovering ? PrefsTheme.accentPressed : PrefsTheme.accent
+            textColor = .white
+        case .secondary:
+            background = isHovering ? PrefsTheme.secondaryHoverFill : PrefsTheme.secondaryFill
+            textColor = PrefsTheme.primaryText
+        }
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(animated ? 0.16 : 0)
+        layer?.backgroundColor = background.cgColor
+        layer?.borderWidth = style == .secondary ? 1 : 0
+        layer?.borderColor = PrefsTheme.cardBorder.cgColor
+        CATransaction.commit()
+        attributedTitle = NSAttributedString(
+            string: title,
+            attributes: [
+                .font: NSFont.systemFont(ofSize: 13, weight: .medium),
+                .foregroundColor: textColor,
+            ]
+        )
+    }
+}
+
 private enum HotkeyKind {
     case capture
     case pin
     case fullScreen
+}
+
+/// 设置窗口的四个分页
+private enum PreferencesPage: Int, CaseIterable {
+    case hotkeys
+    case capture
+    case system
+    case usage
+
+    var title: String {
+        switch self {
+        case .hotkeys: return "快捷键"
+        case .capture: return "截图与保存"
+        case .system: return "系统"
+        case .usage: return "使用说明"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .hotkeys: return "全局生效；录制时按下想用的组合键"
+        case .capture: return "所有图片只在本机处理，不联网、不上传"
+        case .system: return "开机启动与屏幕录制权限"
+        case .usage: return "截图编辑器里每个按钮都有组合键，悬停按钮即可看到"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .hotkeys: return "keyboard"
+        case .capture: return "camera"
+        case .system: return "gearshape"
+        case .usage: return "book"
+        }
+    }
 }
 
 @MainActor
@@ -29,10 +416,10 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
     private var pinRecorder: ShortcutRecorderButton?
     private var fullScreenRecorder: ShortcutRecorderButton?
     private var hotkeyWarningLabel: NSTextField?
-    private var soundSwitch: NSSwitch?
-    private var magnifierSwitch: NSSwitch?
-    private var autoSaveSwitch: NSSwitch?
-    private var launchSwitch: NSSwitch?
+    private var soundSwitch: SettingsSwitch?
+    private var magnifierSwitch: SettingsSwitch?
+    private var autoSaveSwitch: SettingsSwitch?
+    private var launchSwitch: SettingsSwitch?
     private var folderLabel: NSTextField?
     private var historyPopup: NSPopUpButton?
     private var historyDiskPopup: NSPopUpButton?
@@ -40,11 +427,21 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
     private var jpegQualityPopup: NSPopUpButton?
     private var delayPopup: NSPopUpButton?
     private var permissionLabel: NSTextField?
-    private var permissionButton: NSButton?
+    private var permissionButton: SettingsButton?
     // 使用说明的说明行与快捷键表：快捷键被改动后要同步刷新
     private var usageIntroLabel: NSTextField?
     private var usageShortcutsLabel: NSTextField?
     private var appActiveObserver: NSObjectProtocol?
+
+    private var pageScrollViews: [PreferencesPage: NSScrollView] = [:]
+    private var navItems: [PreferencesPage: SettingsNavItem] = [:]
+    private var selectedPage: PreferencesPage = .hotkeys
+    /// 入场动效开关：离屏快照要直接渲染最终状态
+    private var animatesEntrance = true
+
+    /// 侧边栏宽度与内容区宽度：窗口 880 宽时卡片与标题都按内容宽度对齐
+    private static let sidebarWidth: CGFloat = 208
+    private static let contentWidth: CGFloat = 608
 
     public init(settings: AppSettings = .shared, onHotkeysChanged: @escaping () -> [String]) {
         self.settings = settings
@@ -69,21 +466,25 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         ensureWindow()
         syncState()
         NSApp.activate()
-        if window?.isVisible != true {
+        let wasVisible = window?.isVisible == true
+        if !wasVisible {
             window?.center()
         }
         window?.makeKeyAndOrderFront(nil)
+        if !wasVisible {
+            playEntranceAnimation()
+        }
     }
 
-    func makeSnapshotContentView() -> NSView? {
+    /// 离屏快照用：直接给出最终状态（不挂入场动画），可指定要渲染的分页。
+    func makeSnapshotContentView(pageIndex: Int = 0) -> NSView? {
         ensureWindow()
         syncState()
         guard let window, let root = window.contentView else { return nil }
-        let dark = NSAppearance(named: .darkAqua)
-        window.appearance = dark
-        root.appearance = dark
-        root.wantsLayer = true
-        root.layer?.backgroundColor = NSColor(calibratedWhite: 0.11, alpha: 1).cgColor
+        animatesEntrance = false
+        if let page = PreferencesPage(rawValue: pageIndex) {
+            selectPage(page, animated: false)
+        }
         root.layoutSubtreeIfNeeded()
         return root
     }
@@ -91,7 +492,7 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
     private func ensureWindow() {
         guard window == nil else { return }
         let window = PreferencesWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 600, height: 630),
+            contentRect: NSRect(x: 0, y: 0, width: 880, height: 620),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -99,12 +500,152 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         window.title = "MyPaste 设置"
         window.isReleasedWhenClosed = false
         window.delegate = self
+        // 固定暖色浅色：主题色都是固定色值，不随系统深浅色变化
+        window.appearance = NSAppearance(named: .aqua)
         window.center()
 
         let root = PreferencesRootView()
+        root.wantsLayer = true
+        root.layer?.backgroundColor = PrefsTheme.windowBackground.cgColor
         window.contentView = root
 
-        // 内容装进滚动视图：说明章节较长，窗口不必无限加高
+        let sidebar = makeSidebar()
+        root.addSubview(sidebar)
+
+        let content = NSView()
+        content.translatesAutoresizingMaskIntoConstraints = false
+        content.wantsLayer = true
+        root.addSubview(content)
+
+        let footerBar = NSView()
+        footerBar.translatesAutoresizingMaskIntoConstraints = false
+        footerBar.wantsLayer = true
+        footerBar.layer?.backgroundColor = PrefsTheme.windowBackground.cgColor
+        content.addSubview(footerBar)
+
+        let footerRule = NSView()
+        footerRule.wantsLayer = true
+        footerRule.layer?.backgroundColor = PrefsTheme.separator.cgColor
+        footerRule.translatesAutoresizingMaskIntoConstraints = false
+        footerBar.addSubview(footerRule)
+
+        let footer = NSTextField(labelWithString: "MyPaste 常驻菜单栏；屏幕录制权限变更后需要重新启动应用。")
+        footer.font = NSFont.systemFont(ofSize: 11.5, weight: .regular)
+        footer.textColor = PrefsTheme.tertiaryText
+        footer.translatesAutoresizingMaskIntoConstraints = false
+        footerBar.addSubview(footer)
+
+        let done = SettingsButton(title: "完成", style: .primary, target: self, action: #selector(closeWindow))
+        done.keyEquivalent = "\r"
+        footerBar.addSubview(done)
+
+        for page in PreferencesPage.allCases {
+            let scrollView = makePageScrollView(for: page)
+            pageScrollViews[page] = scrollView
+            content.addSubview(scrollView)
+            NSLayoutConstraint.activate([
+                scrollView.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+                scrollView.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+                scrollView.topAnchor.constraint(equalTo: content.topAnchor),
+                scrollView.bottomAnchor.constraint(equalTo: footerBar.topAnchor),
+            ])
+        }
+
+        NSLayoutConstraint.activate([
+            sidebar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            sidebar.topAnchor.constraint(equalTo: root.topAnchor),
+            sidebar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            sidebar.widthAnchor.constraint(equalToConstant: Self.sidebarWidth),
+
+            content.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor),
+            content.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            content.topAnchor.constraint(equalTo: root.topAnchor),
+            content.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+
+            footerBar.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            footerBar.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            footerBar.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            footerBar.heightAnchor.constraint(equalToConstant: 56),
+
+            footerRule.leadingAnchor.constraint(equalTo: footerBar.leadingAnchor),
+            footerRule.trailingAnchor.constraint(equalTo: footerBar.trailingAnchor),
+            footerRule.topAnchor.constraint(equalTo: footerBar.topAnchor),
+            footerRule.heightAnchor.constraint(equalToConstant: 1),
+
+            footer.leadingAnchor.constraint(equalTo: footerBar.leadingAnchor, constant: 32),
+            footer.centerYAnchor.constraint(equalTo: footerBar.centerYAnchor),
+
+            done.trailingAnchor.constraint(equalTo: footerBar.trailingAnchor, constant: -32),
+            done.centerYAnchor.constraint(equalTo: footerBar.centerYAnchor),
+            done.widthAnchor.constraint(equalToConstant: 88),
+            done.heightAnchor.constraint(equalToConstant: 32),
+        ])
+
+        self.window = window
+        selectPage(.hotkeys, animated: false)
+    }
+
+    // MARK: - 侧边栏
+
+    private func makeSidebar() -> NSView {
+        let sidebar = NSView()
+        sidebar.translatesAutoresizingMaskIntoConstraints = false
+        sidebar.wantsLayer = true
+        sidebar.layer?.backgroundColor = PrefsTheme.sidebarBackground.cgColor
+
+        let brand = NSStackView()
+        brand.orientation = .vertical
+        brand.alignment = .leading
+        brand.spacing = 2
+        brand.translatesAutoresizingMaskIntoConstraints = false
+
+        let name = NSTextField(labelWithString: "MyPaste")
+        name.font = PrefsTheme.serif(size: 20, weight: .medium)
+        name.textColor = PrefsTheme.primaryText
+        brand.addArrangedSubview(name)
+
+        let tagline = NSTextField(labelWithString: "截图 · 标注 · 贴图")
+        tagline.font = NSFont.systemFont(ofSize: 11.5, weight: .regular)
+        tagline.textColor = PrefsTheme.secondaryText
+        brand.addArrangedSubview(tagline)
+        sidebar.addSubview(brand)
+
+        let navStack = NSStackView()
+        navStack.orientation = .vertical
+        navStack.alignment = .width
+        navStack.spacing = 4
+        navStack.translatesAutoresizingMaskIntoConstraints = false
+        for page in PreferencesPage.allCases {
+            let item = SettingsNavItem(title: page.title, symbolName: page.symbolName)
+            item.onClick = { [weak self] in self?.selectPage(page, animated: true) }
+            navItems[page] = item
+            navStack.addArrangedSubview(item)
+        }
+        sidebar.addSubview(navStack)
+
+        let version = NSTextField(labelWithString: "v\(AppVersion.marketing)")
+        version.font = NSFont.systemFont(ofSize: 11, weight: .regular)
+        version.textColor = PrefsTheme.tertiaryText
+        version.translatesAutoresizingMaskIntoConstraints = false
+        sidebar.addSubview(version)
+
+        NSLayoutConstraint.activate([
+            brand.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 20),
+            brand.topAnchor.constraint(equalTo: sidebar.topAnchor, constant: 28),
+
+            navStack.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 12),
+            navStack.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -12),
+            navStack.topAnchor.constraint(equalTo: brand.bottomAnchor, constant: 26),
+
+            version.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 20),
+            version.bottomAnchor.constraint(equalTo: sidebar.bottomAnchor, constant: -18),
+        ])
+        return sidebar
+    }
+
+    // MARK: - 分页
+
+    private func makePageScrollView(for page: PreferencesPage) -> NSScrollView {
         let scrollView = NSScrollView()
         scrollView.hasVerticalScroller = true
         scrollView.drawsBackground = false
@@ -113,16 +654,102 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         let document = PreferencesRootView()
         document.translatesAutoresizingMaskIntoConstraints = false
         scrollView.documentView = document
-        root.addSubview(scrollView)
 
         let content = NSStackView()
         content.orientation = .vertical
         content.alignment = .leading
-        content.spacing = 16
+        content.spacing = 14
         content.translatesAutoresizingMaskIntoConstraints = false
         document.addSubview(content)
 
-        // Hotkeys
+        content.addArrangedSubview(makePageHeader(for: page))
+        for row in makePageRows(for: page) {
+            content.addArrangedSubview(row)
+            if row is SettingsCardView {
+                row.widthAnchor.constraint(equalToConstant: Self.contentWidth).isActive = true
+                content.setCustomSpacing(16, after: row)
+            }
+        }
+
+        NSLayoutConstraint.activate([
+            content.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 32),
+            content.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -32),
+            content.topAnchor.constraint(equalTo: document.topAnchor, constant: 30),
+            content.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -24),
+            content.widthAnchor.constraint(equalToConstant: Self.contentWidth),
+        ])
+        return scrollView
+    }
+
+    private func makePageHeader(for page: PreferencesPage) -> NSView {
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 6
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        let title = NSTextField(labelWithString: page.title)
+        title.font = PrefsTheme.serif(size: 26, weight: .medium)
+        title.textColor = PrefsTheme.primaryText
+        stack.addArrangedSubview(title)
+
+        let subtitle = NSTextField(wrappingLabelWithString: page.subtitle)
+        subtitle.font = NSFont.systemFont(ofSize: 13, weight: .regular)
+        subtitle.textColor = PrefsTheme.secondaryText
+        subtitle.translatesAutoresizingMaskIntoConstraints = false
+        subtitle.preferredMaxLayoutWidth = Self.contentWidth
+        stack.addArrangedSubview(subtitle)
+        stack.setCustomSpacing(18, after: stack.arrangedSubviews.last!)
+        return stack
+    }
+
+    private func makePageRows(for page: PreferencesPage) -> [NSView] {
+        switch page {
+        case .hotkeys: return makeHotkeyRows()
+        case .capture: return makeCaptureRows()
+        case .system: return makeSystemRows()
+        case .usage: return makeUsageRows()
+        }
+    }
+
+    private func selectPage(_ page: PreferencesPage, animated: Bool) {
+        selectedPage = page
+        for (key, scrollView) in pageScrollViews {
+            let isSelected = key == page
+            scrollView.isHidden = !isSelected
+            guard isSelected else { continue }
+            scrollView.documentView?.scroll(.zero)
+            if animated, animatesEntrance {
+                playPageAnimation(scrollView)
+            }
+        }
+        for (key, item) in navItems {
+            item.isSelected = key == page
+        }
+    }
+
+    /// 分页切换：标题与卡片依次淡入上移
+    private func playPageAnimation(_ scrollView: NSScrollView) {
+        guard let document = scrollView.documentView else { return }
+        let animatable = document.subviews.flatMap { $0.subviews }
+        for (index, view) in animatable.enumerated() {
+            view.wantsLayer = true
+            guard let layer = view.layer else { continue }
+            PrefsMotion.rise(layer, delay: Double(index) * 0.035, distance: 10)
+        }
+    }
+
+    /// 窗口首次出现：侧边栏淡入，当前分页的标题与卡片错峰上移
+    private func playEntranceAnimation() {
+        guard animatesEntrance else { return }
+        if let scrollView = pageScrollViews[selectedPage] {
+            playPageAnimation(scrollView)
+        }
+    }
+
+    // MARK: - 快捷键
+
+    private func makeHotkeyRows() -> [NSView] {
         let capture = ShortcutRecorderButton(shortcut: settings.captureShortcut)
         let pin = ShortcutRecorderButton(shortcut: settings.pinShortcut)
         let fullScreen = ShortcutRecorderButton(shortcut: settings.fullScreenShortcut)
@@ -134,52 +761,65 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         fullScreen.onRecord = { [weak self] shortcut in self?.setShortcut(shortcut, kind: .fullScreen) }
 
         let warning = NSTextField(labelWithString: "")
-        warning.font = NSFont.systemFont(ofSize: 11, weight: .regular)
-        warning.textColor = .systemOrange
+        warning.font = NSFont.systemFont(ofSize: 11.5, weight: .regular)
+        warning.textColor = PrefsTheme.accent
         warning.lineBreakMode = .byWordWrapping
         warning.maximumNumberOfLines = 2
-        warning.preferredMaxLayoutWidth = 500
+        warning.preferredMaxLayoutWidth = Self.contentWidth - 32
         warning.translatesAutoresizingMaskIntoConstraints = false
         hotkeyWarningLabel = warning
 
-        let resetHotkeys = NSButton(title: "恢复默认快捷键", target: self, action: #selector(resetHotkeys))
-        resetHotkeys.bezelStyle = .rounded
-        resetHotkeys.controlSize = .small
-
-        let hotkeySection = makeSection(
-            title: "快捷键",
-            rows: [
-                makeRow(title: "截图", control: capture),
-                makeRow(title: "贴图剪贴板", control: pin),
-                makeRow(title: "全屏截图到剪贴板", control: fullScreen),
-                warning,
-                resetHotkeys,
-            ]
+        let resetHotkeys = SettingsButton(
+            title: "恢复默认快捷键",
+            style: .secondary,
+            target: self,
+            action: #selector(resetHotkeys)
         )
 
-        // Screenshot settings
-        let sound = makeSwitch(action: #selector(soundToggled(_:)), state: settings.playSound)
-        let magnifier = makeSwitch(action: #selector(magnifierToggled(_:)), state: settings.showMagnifier)
-        let autoSave = makeSwitch(action: #selector(autoSaveToggled(_:)), state: settings.autoSave)
+        let card = SettingsCardView()
+        card.addRow(makeRow(title: "截图", control: capture))
+        card.addRow(makeRow(title: "贴图剪贴板", control: pin))
+        card.addRow(makeRow(title: "全屏截图到剪贴板", control: fullScreen))
+        // 冲突提示与「恢复默认」放在同一张卡片底部：都是快捷键这一组的操作
+        card.addRow(makeRow(title: "", control: resetHotkeys, isCompact: true))
+        return [card, warning]
+    }
+
+    // MARK: - 截图与保存
+
+    private func makeCaptureRows() -> [NSView] {
+        let sound = makeSwitch(state: settings.playSound) { [weak self] isOn in
+            self?.settings.playSound = isOn
+        }
+        let magnifier = makeSwitch(state: settings.showMagnifier) { [weak self] isOn in
+            self?.settings.showMagnifier = isOn
+        }
+        let autoSave = makeSwitch(state: settings.autoSave) { [weak self] isOn in
+            self?.settings.autoSave = isOn
+        }
         soundSwitch = sound
         magnifierSwitch = magnifier
         autoSaveSwitch = autoSave
 
         let folder = NSTextField(labelWithString: displayPath(settings.saveDirectory))
-        folder.font = NSFont.systemFont(ofSize: 11, weight: .regular)
-        folder.textColor = .secondaryLabelColor
+        folder.font = NSFont.systemFont(ofSize: 12, weight: .regular)
+        folder.textColor = PrefsTheme.secondaryText
         folder.lineBreakMode = .byTruncatingMiddle
         folder.maximumNumberOfLines = 1
         folder.translatesAutoresizingMaskIntoConstraints = false
-        folder.widthAnchor.constraint(equalToConstant: 250).isActive = true
+        folder.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        folder.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         folderLabel = folder
-        let chooseFolder = NSButton(title: "选择…", target: self, action: #selector(chooseFolder))
-        chooseFolder.bezelStyle = .rounded
-        chooseFolder.controlSize = .small
+        let chooseFolder = SettingsButton(
+            title: "选择…",
+            style: .secondary,
+            target: self,
+            action: #selector(chooseFolder)
+        )
         let folderStack = NSStackView(views: [folder, chooseFolder])
         folderStack.orientation = .horizontal
         folderStack.alignment = .centerY
-        folderStack.spacing = 8
+        folderStack.spacing = 10
 
         let historyPopup = NSPopUpButton(frame: .zero, pullsDown: false)
         for limit in [20, 50, 100, 200] {
@@ -233,110 +873,80 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         delayPopup.toolTip = "倒计时期间可先打开菜单或提示，按 Esc 取消"
         self.delayPopup = delayPopup
 
-        let screenshotSection = makeSection(
-            title: "截图与保存",
-            rows: [
-                makeRow(title: "复制后播放声音", control: sound),
-                makeRow(title: "显示放大镜与像素取色", control: magnifier),
-                makeRow(title: "截图倒计时", control: delayPopup),
-                makeRow(title: "复制后自动保存到文件夹", control: autoSave),
-                makeRow(title: "默认保存格式", control: saveFormatPopup),
-                makeRow(title: "JPEG 质量", control: jpegQualityPopup),
-                makeRow(title: "保存位置", control: folderStack),
-                makeRow(title: "保留历史记录", control: historyPopup),
-                makeRow(title: "历史磁盘上限", control: historyDiskPopup),
-            ]
-        )
+        // 抓取行为与保存分两张卡片：一组是「截图时」，一组是「存到哪里」
+        let captureCard = SettingsCardView()
+        captureCard.addRow(makeRow(title: "复制后播放声音", control: sound))
+        captureCard.addRow(makeRow(title: "显示放大镜与像素取色", control: magnifier))
+        captureCard.addRow(makeRow(title: "截图倒计时", control: delayPopup))
 
-        // System settings
-        let launch = makeSwitch(action: #selector(launchAtLoginToggled(_:)), state: false)
+        let saveCard = SettingsCardView()
+        saveCard.addRow(makeRow(title: "复制后自动保存到文件夹", control: autoSave))
+        saveCard.addRow(makeRow(title: "默认保存格式", control: saveFormatPopup))
+        saveCard.addRow(makeRow(title: "JPEG 质量", control: jpegQualityPopup))
+        saveCard.addRow(makeRow(title: "保存位置", control: folderStack))
+        saveCard.addRow(makeRow(title: "保留历史记录", control: historyPopup))
+        saveCard.addRow(makeRow(title: "历史磁盘上限", control: historyDiskPopup))
+        return [captureCard, saveCard]
+    }
+
+    // MARK: - 系统
+
+    private func makeSystemRows() -> [NSView] {
+        let launch = makeSwitch(state: false) { [weak self] isOn in
+            self?.applyLaunchAtLogin(isOn)
+        }
         launchSwitch = launch
+
         let permissionLabel = NSTextField(labelWithString: "")
-        permissionLabel.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+        permissionLabel.font = NSFont.systemFont(ofSize: 12.5, weight: .medium)
         permissionLabel.translatesAutoresizingMaskIntoConstraints = false
         self.permissionLabel = permissionLabel
-        let openPermission = NSButton(title: "打开系统设置", target: self, action: #selector(openPermissionSettings))
-        openPermission.bezelStyle = .rounded
-        openPermission.controlSize = .small
+        let openPermission = SettingsButton(
+            title: "打开系统设置",
+            style: .secondary,
+            target: self,
+            action: #selector(openPermissionSettings)
+        )
         permissionButton = openPermission
         let permissionStack = NSStackView(views: [permissionLabel, openPermission])
         permissionStack.orientation = .horizontal
         permissionStack.alignment = .centerY
-        permissionStack.spacing = 10
+        permissionStack.spacing = 12
 
-        let systemSection = makeSection(
-            title: "系统",
-            rows: [
-                makeRow(title: "开机自动启动", control: launch),
-                makeRow(title: "屏幕录制权限", control: permissionStack),
-            ]
-        )
-
-        content.addArrangedSubview(hotkeySection)
-        content.addArrangedSubview(screenshotSection)
-        content.addArrangedSubview(systemSection)
-        content.addArrangedSubview(makeUsageGuideSection())
-
-        let footer = NSTextField(labelWithString: "MyPaste 常驻菜单栏；屏幕录制权限变更后需要重新启动应用。")
-        footer.font = NSFont.systemFont(ofSize: 10.5, weight: .regular)
-        footer.textColor = .tertiaryLabelColor
-        footer.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(footer)
-
-        let done = NSButton(title: "完成", target: self, action: #selector(closeWindow))
-        done.bezelStyle = .rounded
-        done.keyEquivalent = "\r"
-        done.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(done)
-
-        NSLayoutConstraint.activate([
-            scrollView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            scrollView.topAnchor.constraint(equalTo: root.topAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: footer.topAnchor, constant: -8),
-
-            content.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 26),
-            content.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -26),
-            content.topAnchor.constraint(equalTo: document.topAnchor, constant: 22),
-            content.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -16),
-            content.widthAnchor.constraint(equalTo: scrollView.widthAnchor, constant: -52),
-
-            footer.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 26),
-            footer.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -20),
-            done.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -24),
-            done.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
-            done.widthAnchor.constraint(equalToConstant: 90),
-        ])
-
-        self.window = window
+        let card = SettingsCardView()
+        card.addRow(makeRow(title: "开机自动启动", control: launch))
+        card.addRow(makeRow(title: "屏幕录制权限", control: permissionStack))
+        return [card]
     }
 
-    /// 「使用说明」章节：功能说明 + 截图编辑器 / 贴图窗口快捷键 + 隐藏与删除的区别
-    private func makeUsageGuideSection() -> NSView {
+    // MARK: - 使用说明
+
+    private func makeUsageRows() -> [NSView] {
         let intro = NSTextField(wrappingLabelWithString: "")
-        intro.font = NSFont.systemFont(ofSize: 12, weight: .regular)
-        intro.textColor = .labelColor
+        intro.font = NSFont.systemFont(ofSize: 12.5, weight: .regular)
+        intro.textColor = PrefsTheme.primaryText
         intro.translatesAutoresizingMaskIntoConstraints = false
-        intro.preferredMaxLayoutWidth = 520
+        intro.preferredMaxLayoutWidth = Self.contentWidth - 32
         usageIntroLabel = intro
 
         let shortcuts = NSTextField(wrappingLabelWithString: "")
         shortcuts.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
-        shortcuts.textColor = .secondaryLabelColor
+        shortcuts.textColor = PrefsTheme.secondaryText
         shortcuts.translatesAutoresizingMaskIntoConstraints = false
-        shortcuts.preferredMaxLayoutWidth = 520
+        shortcuts.preferredMaxLayoutWidth = Self.contentWidth - 32
         usageShortcutsLabel = shortcuts
 
         let notes = NSTextField(wrappingLabelWithString: Self.usageNotes)
-        notes.font = NSFont.systemFont(ofSize: 11.5, weight: .regular)
-        notes.textColor = .secondaryLabelColor
+        notes.font = NSFont.systemFont(ofSize: 12, weight: .regular)
+        notes.textColor = PrefsTheme.secondaryText
         notes.translatesAutoresizingMaskIntoConstraints = false
-        notes.preferredMaxLayoutWidth = 520
+        notes.preferredMaxLayoutWidth = Self.contentWidth - 32
 
-        return makeSection(
-            title: "使用说明",
-            rows: [intro, shortcuts, notes]
-        )
+        let card = SettingsCardView()
+        card.addRow(makePaddedRow(intro))
+        card.addRow(makePaddedRow(shortcuts))
+        card.addRow(makePaddedRow(notes))
+        return [card]
     }
 
     /// 使用说明里的说明行当前文本（回归测试用）
@@ -387,7 +997,6 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         case .save: return "保存"
         case .pin: return "贴图"
         case .copyColor: return "复制颜色"
-        case .toggleFill: return "填充形状"
         case .fontSize: return "字号"
         case .undo: return "撤销"
         case .redo: return "重做"
@@ -398,7 +1007,8 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
     贴图右键菜单里的「隐藏贴图」只是把贴图收起来，之后可从菜单栏「显示全部贴图」恢复；\
     「删除贴图」会彻底移除这张贴图，不可恢复。贴图原图独立保存在本机，重启应用后仍会恢复；\
     删除或清理历史记录不会影响仍打开的贴图。取色器模式下单击屏幕即可复制颜色，Esc 退出。\
-    单击已提交的矩形、椭圆、箭头、画笔、马赛克、模糊或序号标注后，可改颜色、粗细、填充、位置和大小；\
+    单击已提交的矩形、椭圆、箭头、画笔、马赛克、模糊或序号标注后，可改颜色、粗细、位置和大小；\
+    矩形与椭圆只画边框，点边框才能选中。\
     文本支持多行（Enter 换行，⌘Enter 确认）。无选区时按 ⌘P 会提示先选择区域。\
     已有标注时不能再改选区（⌘A 或点击选区外都会提示），要换区域请按 Esc 重新截图；尚无标注时可重新拖选。\
     可在设置或菜单栏中开启 3 秒或 5 秒截图倒计时，方便先打开菜单或提示；倒计时期间按 Esc 取消。
@@ -412,52 +1022,52 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         return path
     }
 
-    private func makeSection(title: String, rows: [NSView]) -> NSView {
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 9
-        stack.translatesAutoresizingMaskIntoConstraints = false
-
-        let titleLabel = NSTextField(labelWithString: title)
-        titleLabel.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
-        titleLabel.textColor = .secondaryLabelColor
-        stack.addArrangedSubview(titleLabel)
-        let rule = NSView()
-        rule.wantsLayer = true
-        rule.layer?.backgroundColor = NSColor.separatorColor.withAlphaComponent(0.55).cgColor
-        rule.translatesAutoresizingMaskIntoConstraints = false
-        rule.heightAnchor.constraint(equalToConstant: 1).isActive = true
-        rule.widthAnchor.constraint(equalToConstant: 500).isActive = true
-        stack.addArrangedSubview(rule)
-        stack.setCustomSpacing(8, after: titleLabel)
-        stack.setCustomSpacing(8, after: rule)
-        for row in rows {
-            stack.addArrangedSubview(row)
-        }
-        return stack
-    }
-
-    private func makeRow(title: String, control: NSView) -> NSView {
-        let label = NSTextField(labelWithString: title)
-        label.font = NSFont.systemFont(ofSize: 12.5, weight: .regular)
-        label.textColor = .labelColor
-        label.translatesAutoresizingMaskIntoConstraints = false
-        label.widthAnchor.constraint(equalToConstant: 200).isActive = true
-        let row = NSStackView(views: [label, control])
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.spacing = 8
+    /// 卡片内的一行：标签左、控件右对齐，统一行高。
+    private func makeRow(title: String, control: NSView, isCompact: Bool = false) -> NSView {
+        let row = NSView()
         row.translatesAutoresizingMaskIntoConstraints = false
+
+        let label = NSTextField(labelWithString: title)
+        label.font = NSFont.systemFont(ofSize: 13.5, weight: .regular)
+        label.textColor = PrefsTheme.primaryText
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        row.addSubview(label)
+
+        control.translatesAutoresizingMaskIntoConstraints = false
+        row.addSubview(control)
+
+        NSLayoutConstraint.activate([
+            row.heightAnchor.constraint(equalToConstant: isCompact ? 44 : 48),
+            label.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 16),
+            label.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+            // 控件右对齐到卡片内侧，标签与控件之间留弹性间距
+            control.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -16),
+            control.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: control.leadingAnchor, constant: -12),
+        ])
         return row
     }
 
-    private func makeSwitch(action: Selector, state: Bool) -> NSSwitch {
-        let control = NSSwitch(frame: NSRect(x: 0, y: 0, width: 36, height: 20))
-        control.state = state ? .on : .off
-        control.target = self
-        control.action = action
-        control.translatesAutoresizingMaskIntoConstraints = false
+    /// 卡片内的整段说明文字（使用说明用），左右内缩并留上下间距。
+    private func makePaddedRow(_ view: NSView) -> NSView {
+        let row = NSView()
+        row.translatesAutoresizingMaskIntoConstraints = false
+        view.translatesAutoresizingMaskIntoConstraints = false
+        row.addSubview(view)
+        NSLayoutConstraint.activate([
+            view.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 16),
+            view.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -16),
+            view.topAnchor.constraint(equalTo: row.topAnchor, constant: 14),
+            view.bottomAnchor.constraint(equalTo: row.bottomAnchor, constant: -14),
+        ])
+        return row
+    }
+
+    private func makeSwitch(state: Bool, onToggle: @escaping (Bool) -> Void) -> SettingsSwitch {
+        let control = SettingsSwitch(isOn: state)
+        control.onToggle = onToggle
         return control
     }
 
@@ -468,9 +1078,9 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         captureRecorder?.shortcut = settings.captureShortcut
         pinRecorder?.shortcut = settings.pinShortcut
         fullScreenRecorder?.shortcut = settings.fullScreenShortcut
-        soundSwitch?.state = settings.playSound ? .on : .off
-        magnifierSwitch?.state = settings.showMagnifier ? .on : .off
-        autoSaveSwitch?.state = settings.autoSave ? .on : .off
+        soundSwitch?.isOn = settings.playSound
+        magnifierSwitch?.isOn = settings.showMagnifier
+        autoSaveSwitch?.isOn = settings.autoSave
         folderLabel?.stringValue = displayPath(settings.saveDirectory)
         if let popup = historyPopup {
             if let index = popup.itemArray.firstIndex(where: { $0.tag == settings.historyLimit }) {
@@ -517,13 +1127,13 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
     private func refreshPermissionState() {
         let granted = ScreenPermission.isGranted
         permissionLabel?.stringValue = granted ? "已开启" : "未开启"
-        permissionLabel?.textColor = granted ? .systemGreen : .systemOrange
-        permissionButton?.title = granted ? "系统设置" : "去开启"
+        permissionLabel?.textColor = granted ? .systemGreen : PrefsTheme.accent
+        permissionButton?.setTitleText(granted ? "系统设置" : "去开启")
     }
 
     private func refreshLaunchAtLoginState() {
         let status = SMAppService.mainApp.status
-        launchSwitch?.state = status == .enabled ? .on : .off
+        launchSwitch?.isOn = status == .enabled
     }
 
     private func setShortcut(_ shortcut: Shortcut, kind: HotkeyKind) {
@@ -571,18 +1181,6 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         alert.beginSheetModal(for: window)
     }
 
-    @objc private func soundToggled(_ sender: NSSwitch) {
-        settings.playSound = sender.state == .on
-    }
-
-    @objc private func magnifierToggled(_ sender: NSSwitch) {
-        settings.showMagnifier = sender.state == .on
-    }
-
-    @objc private func autoSaveToggled(_ sender: NSSwitch) {
-        settings.autoSave = sender.state == .on
-    }
-
     @objc private func saveFormatChanged(_ sender: NSPopUpButton) {
         guard let raw = sender.selectedItem?.representedObject as? String,
               let format = SaveFormat(rawValue: raw) else { return }
@@ -606,8 +1204,7 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         jpegQualityPopup?.toolTip = enabled ? nil : "仅 JPEG 格式需要设置压缩质量"
     }
 
-    @objc private func launchAtLoginToggled(_ sender: NSSwitch) {
-        let enable = sender.state == .on
+    private func applyLaunchAtLogin(_ enable: Bool) {
         do {
             if enable {
                 try SMAppService.mainApp.register()
@@ -615,7 +1212,7 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
                 try SMAppService.mainApp.unregister()
             }
         } catch {
-            sender.state = enable ? .off : .on
+            launchSwitch?.isOn = !enable
             let alert = NSAlert()
             alert.alertStyle = .warning
             alert.messageText = "无法更改开机启动"

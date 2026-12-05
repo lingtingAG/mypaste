@@ -164,20 +164,17 @@ public struct Annotation: Identifiable, Equatable, Sendable {
     public var kind: AnnotationKind
     public var color: RGBAColor
     public var lineWidth: CGFloat
-    public var filled: Bool
 
     public init(
         id: UUID = UUID(),
         kind: AnnotationKind,
         color: RGBAColor = .red,
-        lineWidth: CGFloat = 4,
-        filled: Bool = false
+        lineWidth: CGFloat = 4
     ) {
         self.id = id
         self.kind = kind
         self.color = color
         self.lineWidth = lineWidth
-        self.filled = filled
     }
 
     public var bounds: CGRect {
@@ -234,16 +231,14 @@ public struct Annotation: Identifiable, Equatable, Sendable {
         }
     }
 
-    /// 选中用命中：未填充的矩形 / 椭圆只有描边处才算命中。
-    /// 填充形状、马赛克、模糊是实心区域，仍按整块命中。
+    /// 选中用命中：矩形 / 椭圆只画边框，所以只有描边处才算命中。
+    /// 马赛克、模糊等实心区域仍按整块命中。
     /// 否则后画的透明框会抢走内部标注的点击（框内的箭头反而永远选不中）。
     public func hitTestForSelection(_ point: CGPoint, tolerance: CGFloat = 6) -> Bool {
         switch kind {
         case let .rectangle(rect):
-            guard !filled else { return rect.insetBy(dx: -tolerance, dy: -tolerance).contains(point) }
             return Geometry.distanceToRectOutline(point, rect: rect) <= tolerance + lineWidth / 2
         case let .ellipse(rect):
-            guard !filled else { return rect.insetBy(dx: -tolerance, dy: -tolerance).contains(point) }
             return Geometry.distanceToEllipseOutline(point, rect: rect) <= tolerance + lineWidth / 2
         default:
             return hitTest(point, tolerance: tolerance)

@@ -49,7 +49,6 @@ public enum DebugSnapshots {
                     tool: .move,
                     color: .red,
                     lineWidth: 4,
-                    filled: false,
                     cursor: CGPoint(x: 760, y: 490),
                     hoveredWindow: DetectedWindow(
                         windowID: 42,
@@ -76,7 +75,6 @@ public enum DebugSnapshots {
                     tool: .rectangle,
                     color: .red,
                     lineWidth: 4,
-                    filled: false,
                     cursor: CGPoint(x: 1240, y: 722),
                     hoveredWindow: nil,
                     withToolbar: true
@@ -97,7 +95,6 @@ public enum DebugSnapshots {
                     tool: .text,
                     color: .red,
                     lineWidth: 4,
-                    filled: false,
                     cursor: nil,
                     hoveredWindow: nil,
                     withToolbar: true,
@@ -124,7 +121,6 @@ public enum DebugSnapshots {
                     tool: .move,
                     color: .red,
                     lineWidth: 4,
-                    filled: false,
                     cursor: CGPoint(x: 300, y: 700),
                     hoveredWindow: nil,
                     withToolbar: false
@@ -243,8 +239,18 @@ public enum DebugSnapshots {
         settings.pinShortcut = .pin
         settings.fullScreenShortcut = .fullScreen
         let controller = PreferencesWindowController(settings: settings, onHotkeysChanged: { [] })
-        guard let view = controller.makeSnapshotContentView(), let image = cache(view: view) else { return }
-        try write(image, name: "08-preferences.png", to: directory, outputs: &outputs)
+        // 四个分页各出一张：侧边栏选中态、卡片与控件在每个分页都要成立
+        let names = [
+            "08-preferences.png",
+            "08b-preferences-capture.png",
+            "08c-preferences-system.png",
+            "08d-preferences-usage.png",
+        ]
+        for (index, name) in names.enumerated() {
+            guard let view = controller.makeSnapshotContentView(pageIndex: index),
+                  let image = cache(view: view) else { continue }
+            try write(image, name: name, to: directory, outputs: &outputs)
+        }
         defaults.removePersistentDomain(forName: suiteName)
     }
 
@@ -357,7 +363,7 @@ public enum DebugSnapshots {
                 color: NSColor(calibratedWhite: 0.42, alpha: 1)
             )
             drawText(
-                "2×2 四色块标记：上排方块、下排斜切三角，尖角做了小圆角",
+                "2×2 四块标记：上排方块、下排斜切三角，所有顶点统一小圆角",
                 at: CGPoint(x: 318, y: 274),
                 font: NSFont.systemFont(ofSize: 11, weight: .regular),
                 color: NSColor(calibratedWhite: 0.42, alpha: 1)
@@ -385,6 +391,103 @@ public enum DebugSnapshots {
             AnnotationRenderer.drawImageTopLeft(shot.image, in: noticeRect, in: context)
         }) else { return }
         try write(composed, name: "12-app-notice.png", to: directory, outputs: &outputs)
+    }
+
+    // MARK: - App icon
+
+    /// 应用图标图标集：与菜单栏标记**同一套几何**（直接复用 `MenuBarIcon.draw`），
+    /// 只是放大到 macOS 图标网格并换成白色，形状永远与菜单栏一致。
+    /// 输出可直接交给 `iconutil -c icns`。
+    @MainActor
+    public static func renderAppIconSet(to directory: URL) throws -> [URL] {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let specs: [(name: String, pixels: Int)] = [
+            ("icon_16x16", 16), ("icon_16x16@2x", 32),
+            ("icon_32x32", 32), ("icon_32x32@2x", 64),
+            ("icon_128x128", 128), ("icon_128x128@2x", 256),
+            ("icon_256x256", 256), ("icon_256x256@2x", 512),
+            ("icon_512x512", 512), ("icon_512x512@2x", 1024),
+        ]
+        var outputs: [URL] = []
+        for spec in specs {
+            guard let image = renderAppIcon(pixels: spec.pixels) else {
+                throw NSError(
+                    domain: "MyPasteSnapshots",
+                    code: 3,
+                    userInfo: [NSLocalizedDescriptionKey: "图标渲染失败：\(spec.name)"]
+                )
+            }
+            try write(image, name: "\(spec.name).png", to: directory, outputs: &outputs)
+        }
+        return outputs
+    }
+
+    /// 按目标像素数直接矢量绘制，不做位图缩放：小尺寸边缘同样锐利。
+    static func renderAppIcon(pixels: Int) -> CGImage? {
+        let canvas: CGFloat = 1024
+        let scale = CGFloat(pixels) / canvas
+        return OffscreenRenderer.render(size: CGSize(width: canvas, height: canvas), scale: scale) { context in
+            drawAppIcon(in: context, canvas: canvas)
+        }
+    }
+
+    private static func drawAppIcon(in context: CGContext, canvas: CGFloat) {
+        // macOS 图标网格：1024 画布里 824 的圆角方块，四周留白由系统统一处理
+        let inset = canvas * 0.0977
+        let body = NSRect(x: inset, y: inset, width: canvas - inset * 2, height: canvas - inset * 2)
+        let radius = body.width * 0.225
+
+        context.saveGState()
+        context.setShadow(
+            offset: CGSize(width: 0, height: canvas * 0.012),
+            blur: canvas * 0.028,
+            color: NSColor.black.withAlphaComponent(0.32).cgColor
+        )
+        NSColor.black.setFill()
+        NSBezierPath(roundedRect: body, xRadius: radius, yRadius: radius).fill()
+        context.restoreGState()
+
+        let bodyPath = NSBezierPath(roundedRect: body, xRadius: radius, yRadius: radius)
+        NSGraphicsContext.saveGraphicsState()
+        bodyPath.addClip()
+        NSGradient(colors: [
+            NSColor(srgbRed: 0.45, green: 0.38, blue: 0.98, alpha: 1),
+            NSColor(srgbRed: 0.27, green: 0.22, blue: 0.78, alpha: 1),
+            NSColor(srgbRed: 0.14, green: 0.11, blue: 0.45, alpha: 1),
+        ])?.draw(
+            from: CGPoint(x: body.minX, y: body.minY),
+            to: CGPoint(x: body.maxX, y: body.maxY),
+            options: []
+        )
+        // 顶部高光：显式给起点 / 终点，翻转坐标系下角度方向不直观，容易画反成硬边
+        NSGradient(colors: [
+            NSColor.white.withAlphaComponent(0.22),
+            NSColor.white.withAlphaComponent(0),
+        ])?.draw(
+            from: CGPoint(x: body.midX, y: body.minY),
+            to: CGPoint(x: body.midX, y: body.minY + body.height * 0.62),
+            options: []
+        )
+        NSGraphicsContext.restoreGraphicsState()
+
+        NSColor.white.withAlphaComponent(0.2).setStroke()
+        let border = NSBezierPath(
+            roundedRect: body.insetBy(dx: 1, dy: 1),
+            xRadius: radius - 1,
+            yRadius: radius - 1
+        )
+        border.lineWidth = 2
+        border.stroke()
+
+        // 四块标记：MenuBarIcon 的 18pt 画布里可见部分占 13.4pt，
+        // 换算后让标记本体约占图标方块的 55%
+        let markSide = body.width * 0.74
+        context.saveGState()
+        context.translateBy(x: body.midX - markSide / 2, y: body.midY - markSide / 2)
+        context.scaleBy(x: markSide / MenuBarIcon.size.width, y: markSide / MenuBarIcon.size.height)
+        NSColor.white.setFill()
+        MenuBarIcon.draw(in: context)
+        context.restoreGState()
     }
 
     // MARK: - Rendering helpers

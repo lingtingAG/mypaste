@@ -110,7 +110,6 @@ public final class SelectionCanvasView: NSView, EditorToolbarDelegate {
     var currentColor = AppSettings.shared.toolColor
     var currentLineWidth = AppSettings.shared.toolLineWidth
     var currentFontSize = AppSettings.shared.toolFontSize
-    var currentlyFilled = AppSettings.shared.toolFilled
 
     var dragState: CanvasDragState = .none
     var cursorPoint: CGPoint?
@@ -230,7 +229,7 @@ public final class SelectionCanvasView: NSView, EditorToolbarDelegate {
         )
     }
 
-    func showToast(_ text: String) {
+    func showToast(_ text: String, duration: TimeInterval = 1.5) {
         toastText = text
         toastWorkItem?.cancel()
         let workItem = DispatchWorkItem { [weak self] in
@@ -238,8 +237,23 @@ public final class SelectionCanvasView: NSView, EditorToolbarDelegate {
             self?.needsDisplay = true
         }
         toastWorkItem = workItem
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: workItem)
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: workItem)
         needsDisplay = true
+    }
+
+    /// 文字输入引导：用户提交过文字标注后不再出现。组合键直接读命令表，不会与实际响应脱节。
+    static var textInputHintMessage: String {
+        guard let entry = commandShortcuts.first(where: { $0.command == .tool(.text) }) else {
+            return "点工具栏「文字」即可在截图上输入文字，文字可拖动位置"
+        }
+        let label = shortcutLabel(key: entry.key, modifiers: entry.modifiers)
+        return "按 \(label) 或点工具栏「文字」输入文字，文字可拖动位置"
+    }
+
+    /// 选区建立后提示一次文字输入：文字工具入口不显眼，新用户常以为没有这个功能
+    func showTextInputHintIfNeeded() {
+        guard !AppSettings.shared.hasUsedTextAnnotation else { return }
+        showToast(Self.textInputHintMessage, duration: 4)
     }
 
 
@@ -251,7 +265,6 @@ public final class SelectionCanvasView: NSView, EditorToolbarDelegate {
         tool: Tool,
         color: RGBAColor,
         lineWidth: CGFloat,
-        filled: Bool,
         cursor: CGPoint? = nil,
         hoveredWindow: DetectedWindow? = nil,
         withToolbar: Bool = true,
@@ -266,7 +279,6 @@ public final class SelectionCanvasView: NSView, EditorToolbarDelegate {
         self.currentColor = color
         self.currentLineWidth = lineWidth
         self.currentFontSize = fontSize
-        self.currentlyFilled = filled
         self.cursorPoint = cursor
         self.hoveredWindow = hoveredWindow
         if selection != nil, withToolbar {

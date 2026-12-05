@@ -56,7 +56,7 @@ extension SelectionCanvasView {
     }
 
     func drawDimming(_ context: CGContext) {
-        NSColor.black.withAlphaComponent(selection == nil ? 0.22 : 0.42).setFill()
+        NSColor.black.withAlphaComponent(selection == nil ? UITheme.dimmingUnselected : UITheme.dimmingSelected).setFill()
         guard let selection else {
             bounds.fill()
             return
@@ -396,14 +396,27 @@ extension SelectionCanvasView {
         let pixelRect = Geometry.pixelRect(for: selection, scale: captured.scale)
         let width = max(1, Int(pixelRect.width))
         let height = max(1, Int(pixelRect.height))
-        let text = "\(width) × \(height) px   @ \(Int(pixelRect.origin.x)), \(Int(pixelRect.origin.y))"
-        let font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: NSColor.white.withAlphaComponent(0.95),
+        // 尺寸是主信息，坐标是辅助信息：字号与透明度拉开层级
+        let sizeText = "\(width) × \(height)"
+        let originText = "@ \(Int(pixelRect.origin.x)), \(Int(pixelRect.origin.y))"
+        let sizeFont = UITheme.monospacedFont(size: 11.5, weight: .semibold)
+        let originFont = UITheme.monospacedFont(size: 10.5, weight: .regular)
+        let sizeAttributes: [NSAttributedString.Key: Any] = [
+            .font: sizeFont,
+            .foregroundColor: UITheme.primaryText,
         ]
-        let textSize = (text as NSString).size(withAttributes: attributes)
-        let pillSize = CGSize(width: textSize.width + 18, height: textSize.height + 10)
+        let originAttributes: [NSAttributedString.Key: Any] = [
+            .font: originFont,
+            .foregroundColor: UITheme.secondaryText,
+        ]
+        let sizeSize = (sizeText as NSString).size(withAttributes: sizeAttributes)
+        let originSize = (originText as NSString).size(withAttributes: originAttributes)
+        let gap: CGFloat = 10
+        let paddingX: CGFloat = 9
+        let pillSize = CGSize(
+            width: sizeSize.width + gap + originSize.width + paddingX * 2,
+            height: max(sizeSize.height, originSize.height) + 10
+        )
         var x = selection.midX - pillSize.width / 2
         // 文案变长后窄画布也不能把 badge 推到负坐标被裁掉
         x = min(max(6, x), max(6, bounds.width - pillSize.width - 6))
@@ -412,11 +425,12 @@ extension SelectionCanvasView {
             y = selection.minY + 7
         }
         let pill = CGRect(x: x, y: y, width: pillSize.width, height: pillSize.height)
-        NSColor(calibratedWhite: 0.08, alpha: 0.84).setFill()
-        NSBezierPath(roundedRect: pill, xRadius: 5, yRadius: 5).fill()
-        (text as NSString).draw(
-            at: CGPoint(x: pill.minX + 9, y: pill.minY + 5),
-            withAttributes: attributes
+        UITheme.drawPanel(in: pill, radius: UITheme.controlCornerRadius)
+        let textY = pill.minY + (pill.height - sizeSize.height) / 2
+        (sizeText as NSString).draw(at: CGPoint(x: pill.minX + paddingX, y: textY), withAttributes: sizeAttributes)
+        (originText as NSString).draw(
+            at: CGPoint(x: pill.minX + paddingX + sizeSize.width + gap, y: textY),
+            withAttributes: originAttributes
         )
         _ = context
     }
@@ -438,20 +452,23 @@ extension SelectionCanvasView {
         ]
         let title = window.title
         let size = (title as NSString).size(withAttributes: attributes)
-        var pill = CGRect(
+        let pill = CGRect(
             x: rect.minX + 8,
             y: rect.minY + 8,
-            width: min(size.width + 16, bounds.width - 12),
-            height: size.height + 8
+            width: min(size.width + 18, bounds.width - 12),
+            height: size.height + 9
         )
+        var pillOrigin = pill.origin
         if pill.maxX > bounds.maxX - 6 {
-            pill.origin.x = bounds.maxX - pill.width - 6
+            pillOrigin.x = bounds.maxX - pill.width - 6
         }
-        NSColor.controlAccentColor.withAlphaComponent(0.92).setFill()
-        NSBezierPath(roundedRect: pill, xRadius: 4, yRadius: 4).fill()
-        (title as NSString).draw(
-            at: CGPoint(x: pill.minX + 8, y: pill.minY + 4),
-            withAttributes: attributes
+        UITheme.drawBadge(
+            text: title,
+            font: font,
+            textColor: NSColor.white,
+            in: CGRect(origin: pillOrigin, size: pill.size),
+            fill: NSColor.controlAccentColor.withAlphaComponent(0.94),
+            insets: CGSize(width: 9, height: 4.5)
         )
         _ = context
     }
@@ -580,9 +597,9 @@ extension SelectionCanvasView {
             height: infoHeight
         )
         NSColor(calibratedWhite: 0.07, alpha: 0.9).setFill()
-        NSBezierPath(roundedRect: infoRect, xRadius: 7, yRadius: 7).fill()
+        NSBezierPath(roundedRect: infoRect, xRadius: UITheme.controlCornerRadius + 1, yRadius: UITheme.controlCornerRadius + 1).fill()
         NSColor.white.withAlphaComponent(0.15).setStroke()
-        let infoBorder = NSBezierPath(roundedRect: infoRect, xRadius: 7, yRadius: 7)
+        let infoBorder = NSBezierPath(roundedRect: infoRect, xRadius: UITheme.controlCornerRadius + 1, yRadius: UITheme.controlCornerRadius + 1)
         infoBorder.lineWidth = 1
         infoBorder.stroke()
 
@@ -634,18 +651,21 @@ extension SelectionCanvasView {
             .foregroundColor: NSColor.white,
         ]
         let textSize = (toastText as NSString).size(withAttributes: attributes)
-        let pillSize = CGSize(width: textSize.width + 28, height: textSize.height + 16)
+        let pillSize = CGSize(width: textSize.width + 30, height: textSize.height + 17)
         let rect = CGRect(
             x: (bounds.width - pillSize.width) / 2,
             y: 54,
             width: pillSize.width,
             height: pillSize.height
         )
-        NSColor.controlAccentColor.withAlphaComponent(0.94).setFill()
-        NSBezierPath(roundedRect: rect, xRadius: 9, yRadius: 9).fill()
-        (toastText as NSString).draw(
-            at: CGPoint(x: rect.minX + 14, y: rect.minY + 8),
-            withAttributes: attributes
+        UITheme.drawBadge(
+            text: toastText,
+            font: font,
+            textColor: NSColor.white,
+            in: rect,
+            fill: NSColor.controlAccentColor.withAlphaComponent(0.95),
+            radius: 9,
+            insets: CGSize(width: 15, height: 8.5)
         )
         _ = context
     }

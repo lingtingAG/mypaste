@@ -173,7 +173,7 @@ final class TextEditingBox: NSView, NSTextFieldDelegate {
             height: Self.headerHeight
         )
         let headerPath = NSBezierPath(roundedRect: headerRect, xRadius: 5, yRadius: 5)
-        NSColor(calibratedWhite: 0.075, alpha: 0.86).setFill()
+        UITheme.panelFill.setFill()
         headerPath.fill()
 
         let bodyRect = CGRect(

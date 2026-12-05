@@ -259,26 +259,45 @@ final class CoreTests: XCTestCase {
         ))
     }
 
-    func testComposeFilledAnnotation() throws {
+    func testComposeRectangleDrawsOutlineOnly() throws {
         let image = try makeTestImage(width: 400, height: 300)
         let annotation = Annotation(
             kind: .rectangle(CGRect(x: 20, y: 20, width: 100, height: 60)),
             color: .green,
-            lineWidth: 4,
-            filled: true
+            lineWidth: 4
         )
+        let selection = CGRect(x: 10, y: 10, width: 200, height: 150)
         let composed = try XCTUnwrap(ImageComposer.compose(
             baseImage: image,
-            selectionRect: CGRect(x: 10, y: 10, width: 200, height: 150),
+            selectionRect: selection,
             screenScale: 2,
             annotations: [annotation]
         ))
+        let plain = try XCTUnwrap(ImageComposer.compose(
+            baseImage: image,
+            selectionRect: selection,
+            screenScale: 2,
+            annotations: []
+        ))
         XCTAssertEqual(composed.width, 380)
         XCTAssertEqual(composed.height, 280)
-        let center = try XCTUnwrap(AnnotationRenderer.averageColor(of: composed, at: CGPoint(x: 100, y: 100)))
-        XCTAssertGreaterThan(center.green, 0.6)
-        XCTAssertLessThan(center.red, 0.4)
-        XCTAssertLessThan(center.blue, 0.6)
+
+        // 矩形用于框选：内部必须与底图逐通道一致，只有描边处有笔迹
+        let inside = CGPoint(x: 140, y: 100)
+        let insideAnnotated = try XCTUnwrap(AnnotationRenderer.averageColor(of: composed, at: inside))
+        let insidePlain = try XCTUnwrap(AnnotationRenderer.averageColor(of: plain, at: inside))
+        XCTAssertEqual(insideAnnotated.red, insidePlain.red, accuracy: 0.02)
+        XCTAssertEqual(insideAnnotated.green, insidePlain.green, accuracy: 0.02)
+        XCTAssertEqual(insideAnnotated.blue, insidePlain.blue, accuracy: 0.02)
+
+        let border = CGPoint(x: 40, y: 60)
+        let borderAnnotated = try XCTUnwrap(AnnotationRenderer.averageColor(of: composed, at: border))
+        let borderPlain = try XCTUnwrap(AnnotationRenderer.averageColor(of: plain, at: border))
+        XCTAssertGreaterThan(
+            abs(borderAnnotated.green - borderPlain.green) + abs(borderAnnotated.red - borderPlain.red),
+            0.1,
+            "描边处必须画上标注颜色"
+        )
     }
 
     func testTextAnnotationHasTransparentBackground() throws {
@@ -434,7 +453,7 @@ final class CoreTests: XCTestCase {
         let image = try makeTestImage(width: 600, height: 400)
         let annotations: [Annotation] = [
             Annotation(kind: .rectangle(CGRect(x: 10, y: 10, width: 80, height: 40)), color: .red),
-            Annotation(kind: .ellipse(CGRect(x: 100, y: 10, width: 80, height: 40)), color: .blue, filled: true),
+            Annotation(kind: .ellipse(CGRect(x: 100, y: 10, width: 80, height: 40)), color: .blue),
             Annotation(kind: .arrow(from: CGPoint(x: 10, y: 80), to: CGPoint(x: 140, y: 140)), color: .orange),
             Annotation(kind: .pen(points: [CGPoint(x: 20, y: 150), CGPoint(x: 40, y: 140), CGPoint(x: 80, y: 180)]), color: .purple),
             Annotation(kind: .marker(points: [CGPoint(x: 30, y: 210), CGPoint(x: 160, y: 210)]), color: .yellow),
@@ -1564,25 +1583,16 @@ final class CoreTests: XCTestCase {
 
     // MARK: - v1.4 回归：标注命中 / 选区钳位 / 文字缩放
 
-    func testUnfilledShapeOnlyHitsOutlineForSelection() {
+    func testShapeOnlyHitsOutlineForSelection() {
         let rect = Annotation(
             kind: .rectangle(CGRect(x: 10, y: 10, width: 100, height: 50)),
             color: .red,
             lineWidth: 4
         )
-        // 未填充：内部没有笔迹，选中不应命中；描边处命中
-        XCTAssertFalse(rect.hitTestForSelection(CGPoint(x: 60, y: 35)), "未填充矩形内部不应抢走内部标注的选中")
+        // 矩形只画边框：内部没有笔迹，选中不应命中；描边处命中
+        XCTAssertFalse(rect.hitTestForSelection(CGPoint(x: 60, y: 35)), "矩形内部不应抢走内部标注的选中")
         XCTAssertTrue(rect.hitTestForSelection(CGPoint(x: 10, y: 35)))
         XCTAssertTrue(rect.hitTestForSelection(CGPoint(x: 60, y: 10)))
-
-        // 填充后整块可见，内部命中
-        let filled = Annotation(
-            kind: .rectangle(CGRect(x: 10, y: 10, width: 100, height: 50)),
-            color: .red,
-            lineWidth: 4,
-            filled: true
-        )
-        XCTAssertTrue(filled.hitTestForSelection(CGPoint(x: 60, y: 35)))
 
         // 椭圆同理
         let ellipse = Annotation(

@@ -14,7 +14,6 @@ final class Version13Tests: XCTestCase {
     private var originalLastTool: Tool = .move
     private var originalToolColor = RGBAColor.red
     private var originalToolLineWidth: CGFloat = 4
-    private var originalToolFilled = false
 
     override func setUp() {
         super.setUp()
@@ -23,7 +22,6 @@ final class Version13Tests: XCTestCase {
         originalLastTool = AppSettings.shared.lastTool
         originalToolColor = AppSettings.shared.toolColor
         originalToolLineWidth = AppSettings.shared.toolLineWidth
-        originalToolFilled = AppSettings.shared.toolFilled
         AppSettings.shared.lastTool = .move
         let screen = NSScreen.main ?? NSScreen.screens[0]
         window = NSWindow(
@@ -42,7 +40,6 @@ final class Version13Tests: XCTestCase {
         window.contentView = canvas
         canvas.currentColor = .red
         canvas.currentLineWidth = 4
-        canvas.currentlyFilled = false
     }
 
     override func tearDown() {
@@ -50,7 +47,6 @@ final class Version13Tests: XCTestCase {
         AppSettings.shared.lastTool = originalLastTool
         AppSettings.shared.toolColor = originalToolColor
         AppSettings.shared.toolLineWidth = originalToolLineWidth
-        AppSettings.shared.toolFilled = originalToolFilled
         window?.close()
         canvas = nil
         window = nil
@@ -219,7 +215,6 @@ final class Version13Tests: XCTestCase {
             tool: .move,
             color: .red,
             lineWidth: 4,
-            filled: false,
             fontSize: 20,
             showsTextOptions: false,
             isTextEditing: false,
@@ -311,7 +306,6 @@ final class Version13Tests: XCTestCase {
     func testTextDragPreviewMatchesCommittedResult() throws {
         canvas.currentColor = .red
         canvas.currentLineWidth = 4
-        canvas.currentlyFilled = false
         try prepareTextAnnotation()
         // 再加一个矩形压住文字，强制走「前段 + 拖动文字 + 后段」的分段路径
         press("r", keyCode: 15, modifiers: .command)
@@ -335,7 +329,6 @@ final class Version13Tests: XCTestCase {
     func testWrappedTextDragPreviewMatchesCommittedResult() throws {
         canvas.currentColor = .red
         canvas.currentLineWidth = 4
-        canvas.currentlyFilled = false
         drag(from: CGPoint(x: 80, y: 80), to: CGPoint(x: 520, y: 420))
         press("t", keyCode: 17, modifiers: .command)
         click(at: CGPoint(x: 140, y: 200))

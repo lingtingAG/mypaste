@@ -110,21 +110,13 @@ public enum AnnotationRenderer {
 
         switch annotation.kind {
         case let .rectangle(rect):
+            // 矩形 / 椭圆只画边框：用于框选，实心会盖住被框住的内容
             let path = CGPath(roundedRect: rect, cornerWidth: 1.5, cornerHeight: 1.5, transform: nil)
             context.addPath(path)
-            if annotation.filled {
-                context.fillPath()
-            } else {
-                context.strokePath()
-            }
+            context.strokePath()
 
         case let .ellipse(rect):
-            if annotation.filled {
-                context.fillEllipse(in: rect)
-                context.strokeEllipse(in: rect)
-            } else {
-                context.strokeEllipse(in: rect)
-            }
+            context.strokeEllipse(in: rect)
 
         case let .arrow(from, to):
             drawArrow(from: from, to: to, lineWidth: annotation.lineWidth, color: color, in: context)
