@@ -26,13 +26,9 @@ extension SelectionCanvasView {
             return
         }
         if selection == nil {
-            let previousHighlight = hoveredWindow?.localRect
+            // 窗口高亮按旧 / 新窗口矩形局部标脏；十字线与放大镜始终按光标标脏
             refreshHoveredWindow(at: point)
-            // 窗口高亮整块变化时 refreshHoveredWindow 已请求整屏重绘；
-            // 其余情况只标脏旧/新光标的十字线与放大镜区域
-            if previousHighlight == hoveredWindow?.localRect {
-                invalidateCursor(from: previous, to: point)
-            }
+            invalidateCursor(from: previous, to: point)
         } else if case .drawing = dragState {
             needsDisplay = true
         }
@@ -133,6 +129,7 @@ extension SelectionCanvasView {
             invalidateCursor(from: previous, to: point)
             return
         }
+        let previousCursor = cursorPoint
         let point = clampPoint(convert(event.locationInWindow, from: nil))
         cursorPoint = point
         let shift = event.modifierFlags.contains(.shift)
@@ -143,20 +140,26 @@ extension SelectionCanvasView {
             if shift {
                 end = Geometry.constrainedEnd(from: start, to: end, square: true, angleSnap: false)
             }
-            selection = Geometry.selectionRect(from: start, to: end, in: bounds)
+            let old = selection
+            let new = Geometry.selectionRect(from: start, to: end, in: bounds)
+            selection = new
             hoveredWindow = nil
-            needsDisplay = true
+            invalidateSelectionChange(old: old, new: new, oldCursor: previousCursor, newCursor: point)
 
         case let .moving(start, initial):
             let delta = CGPoint(x: point.x - start.x, y: point.y - start.y)
-            selection = Geometry.movedRect(initial, by: delta, in: bounds)
+            let old = selection
+            let new = Geometry.movedRect(initial, by: delta, in: bounds)
+            selection = new
             layoutToolbar()
-            needsDisplay = true
+            invalidateSelectionChange(old: old, new: new, oldCursor: nil, newCursor: nil)
 
         case let .resizing(handle, initial):
-            selection = Geometry.resizedRect(initial, handle: handle, to: point, in: bounds)
+            let old = selection
+            let new = Geometry.resizedRect(initial, handle: handle, to: point, in: bounds)
+            selection = new
             layoutToolbar()
-            needsDisplay = true
+            invalidateSelectionChange(old: old, new: new, oldCursor: nil, newCursor: nil)
 
         case let .movingAnnotation(_, start, initial):
             let delta = CGPoint(x: point.x - start.x, y: point.y - start.y)
@@ -164,25 +167,35 @@ extension SelectionCanvasView {
             if let selection {
                 overlay = overlay.clamped(to: selection.size)
             }
+            // 首个事件前覆盖层为空：此时画布上还是已提交位置，必须一起标脏
+            let old = movingAnnotationOverlay ?? initial
             movingAnnotationOverlay = overlay
             if hypot(delta.x, delta.y) > 0.5 {
                 movingAnnotationDidChange = true
             }
-            needsDisplay = true
+            if let selection {
+                invalidateAnnotationOverlayChange(old: old, new: overlay, selection: selection)
+            }
 
         case let .resizingAnnotation(_, handle, initial, initialBounds):
             guard let selection else { break }
             let local = localPoint(point)
             let resized = Geometry.resizedRect(initialBounds, handle: handle, to: local, in: CGRect(origin: .zero, size: selection.size))
             let mapped = initial.mapped(from: initialBounds, to: resized).clamped(to: selection.size)
+            let old = movingAnnotationOverlay ?? initial
             movingAnnotationOverlay = mapped
             if mapped != initial {
                 movingAnnotationDidChange = true
             }
-            needsDisplay = true
+            invalidateAnnotationOverlayChange(old: old, new: mapped, selection: selection)
 
         case .drawing:
+            guard let selection else { break }
+            // 笔画预览不要跨事件持有 Annotation：那会让下一次 append 触发整条点列的写时复制
+            let oldRect = previewAnnotation.map { annotationRectInView($0, selection: selection) }
             updateCurrentAnnotation(to: point, shift: shift)
+            let newRect = previewAnnotation.map { annotationRectInView($0, selection: selection) }
+            invalidateRects([oldRect, newRect].compactMap { $0 })
 
         case .none:
             break

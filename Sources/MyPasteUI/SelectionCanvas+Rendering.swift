@@ -392,7 +392,21 @@ extension SelectionCanvasView {
         _ = context
     }
 
-    func drawSizeBadge(for selection: CGRect, in context: CGContext) {
+    /// 尺寸角标的排版结果：绘制与局部重绘脏区共用同一套几何。
+    /// 角标宽度随文案变化，脏区必须和绘制算得完全一致，否则拖选时会残留旧角标。
+    struct SizeBadgeLayout {
+        let pill: CGRect
+        let sizeText: String
+        let originText: String
+        let sizeAttributes: [NSAttributedString.Key: Any]
+        let originAttributes: [NSAttributedString.Key: Any]
+        let sizeSize: CGSize
+        let originSize: CGSize
+        let gap: CGFloat
+        let paddingX: CGFloat
+    }
+
+    func sizeBadgeLayout(for selection: CGRect) -> SizeBadgeLayout {
         let pixelRect = Geometry.pixelRect(for: selection, scale: captured.scale)
         let width = max(1, Int(pixelRect.width))
         let height = max(1, Int(pixelRect.height))
@@ -424,13 +438,31 @@ extension SelectionCanvasView {
         if y < 6 {
             y = selection.minY + 7
         }
-        let pill = CGRect(x: x, y: y, width: pillSize.width, height: pillSize.height)
+        return SizeBadgeLayout(
+            pill: CGRect(x: x, y: y, width: pillSize.width, height: pillSize.height),
+            sizeText: sizeText,
+            originText: originText,
+            sizeAttributes: sizeAttributes,
+            originAttributes: originAttributes,
+            sizeSize: sizeSize,
+            originSize: originSize,
+            gap: gap,
+            paddingX: paddingX
+        )
+    }
+
+    func drawSizeBadge(for selection: CGRect, in context: CGContext) {
+        let layout = sizeBadgeLayout(for: selection)
+        let pill = layout.pill
         UITheme.drawPanel(in: pill, radius: UITheme.controlCornerRadius)
-        let textY = pill.minY + (pill.height - sizeSize.height) / 2
-        (sizeText as NSString).draw(at: CGPoint(x: pill.minX + paddingX, y: textY), withAttributes: sizeAttributes)
-        (originText as NSString).draw(
-            at: CGPoint(x: pill.minX + paddingX + sizeSize.width + gap, y: textY),
-            withAttributes: originAttributes
+        let textY = pill.minY + (pill.height - layout.sizeSize.height) / 2
+        (layout.sizeText as NSString).draw(
+            at: CGPoint(x: pill.minX + layout.paddingX, y: textY),
+            withAttributes: layout.sizeAttributes
+        )
+        (layout.originText as NSString).draw(
+            at: CGPoint(x: pill.minX + layout.paddingX + layout.sizeSize.width + layout.gap, y: textY),
+            withAttributes: layout.originAttributes
         )
         _ = context
     }
@@ -526,6 +558,100 @@ extension SelectionCanvasView {
             }
         }
         return rects.map { $0.intersection(bounds) }.filter { !$0.isNull }
+    }
+
+    // MARK: - 拖动期局部脏区
+    //
+    // 整屏 2x 重绘实测约 7ms（遮罩填充 + 标注位图 blit），局部脏区约 0.1~0.2ms。
+    // 拖选 / 画笔 / 移动标注的每个鼠标事件都走这里，只标脏真正变化的区域。
+
+    func invalidateRects(_ rects: [CGRect]) {
+        var clipped: [CGRect] = []
+        for rect in rects {
+            let rect = rect.intersection(bounds)
+            guard !rect.isNull, rect.width > 0, rect.height > 0 else { continue }
+            clipped.append(rect)
+            setNeedsDisplay(rect)
+        }
+        lastDragInvalidationRects = clipped
+    }
+
+    /// 两个矩形的对称差，拆成最多 4 条带；每条带按 margin 外扩以覆盖旧描边与抗锯齿。
+    /// 拖选与手柄缩放时旧 / 新选区必然相交，标脏差集比标脏并集省掉整块未变化的选区。
+    static func changedBands(from old: CGRect, to new: CGRect, margin: CGFloat) -> [CGRect] {
+        let union = old.union(new)
+        let intersection = old.intersection(new)
+        guard !intersection.isNull, intersection.width > 0, intersection.height > 0 else {
+            return [union.insetBy(dx: -margin, dy: -margin)]
+        }
+        let bands = [
+            CGRect(x: union.minX, y: union.minY, width: union.width, height: intersection.minY - union.minY),
+            CGRect(x: union.minX, y: intersection.maxY, width: union.width, height: union.maxY - intersection.maxY),
+            CGRect(x: union.minX, y: intersection.minY, width: intersection.minX - union.minX, height: intersection.height),
+            CGRect(x: intersection.maxX, y: intersection.minY, width: union.maxX - intersection.maxX, height: intersection.height),
+        ]
+        return bands
+            .filter { $0.width > 0 && $0.height > 0 }
+            .map { $0.insetBy(dx: -margin, dy: -margin) }
+    }
+
+    /// 选区变化（拖选 / 移动 / 缩放）的脏区：变化带 + 旧 / 新尺寸角标 + 放大镜。
+    /// 选区描边 2pt、手柄 6.5pt、选中框最多外扩 9pt，统一留 10pt 余量。
+    func invalidateSelectionChange(old: CGRect?, new: CGRect?, oldCursor: CGPoint?, newCursor: CGPoint?) {
+        var rects: [CGRect] = []
+        if let old, let new {
+            // 标注坐标相对选区原点：原点一变，标注在画布上整体平移，交集内也在变，
+            // 必须标脏并集。只有拖选（原点固定且没有已提交标注）才能只标脏差集。
+            if annotations.isEmpty, old.origin == new.origin {
+                rects.append(contentsOf: Self.changedBands(from: old, to: new, margin: 4))
+            } else {
+                rects.append(old.union(new).insetBy(dx: -10, dy: -10))
+            }
+        } else {
+            for rect in [old, new].compactMap({ $0 }) {
+                rects.append(rect.insetBy(dx: -10, dy: -10))
+            }
+        }
+        if tool != .text {
+            for rect in [old, new].compactMap({ $0 }) {
+                rects.append(sizeBadgeLayout(for: rect).pill.insetBy(dx: -2, dy: -2))
+            }
+        }
+        if shouldDrawMagnifier {
+            for point in [oldCursor, newCursor].compactMap({ $0 }) {
+                rects.append(Self.magnifierUnionRect(for: point, in: bounds.size).insetBy(dx: -2, dy: -2))
+            }
+        }
+        invalidateRects(rects)
+    }
+
+    /// 标注在画布坐标系下的实际绘制范围（选区原点 + 局部包围盒）。
+    func annotationRectInView(_ annotation: Annotation, selection: CGRect) -> CGRect {
+        annotation.drawnBounds.offsetBy(dx: selection.minX, dy: selection.minY)
+    }
+
+    /// 绘制中的预览标注变化：标脏旧 / 新预览的实际绘制范围。
+    func invalidateAnnotationPreviewChange(old: Annotation?, new: Annotation?, selection: CGRect) {
+        var rects: [CGRect] = []
+        for annotation in [old, new].compactMap({ $0 }) {
+            rects.append(annotationRectInView(annotation, selection: selection))
+        }
+        invalidateRects(rects)
+    }
+
+    /// 拖动标注（移动 / 缩放）时的脏区：旧 / 新覆盖层的绘制范围 + 选中框与手柄。
+    /// 选中框是虚线 + 6pt 手柄，按 contentBounds 外扩 9pt。
+    func invalidateAnnotationOverlayChange(old: Annotation?, new: Annotation?, selection: CGRect) {
+        var rects: [CGRect] = []
+        for annotation in [old, new].compactMap({ $0 }) {
+            rects.append(annotationRectInView(annotation, selection: selection))
+            rects.append(
+                annotation.contentBounds
+                    .offsetBy(dx: selection.minX, dy: selection.minY)
+                    .insetBy(dx: -9, dy: -9)
+            )
+        }
+        invalidateRects(rects)
     }
 
     func drawMagnifier(at cursor: CGPoint, in context: CGContext) {

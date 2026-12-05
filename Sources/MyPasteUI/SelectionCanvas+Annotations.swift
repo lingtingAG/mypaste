@@ -80,7 +80,7 @@ extension SelectionCanvasView {
             break
         }
         currentAnnotation = annotation
-        needsDisplay = true
+        // 脏区由调用方（mouseDragged）按旧 / 新预览范围标脏，这里不再整屏重绘
     }
 
     func appendStrokePoint(_ point: CGPoint) {
@@ -92,7 +92,6 @@ extension SelectionCanvasView {
             if distance < 1.2 { return }
         }
         strokePoints?.append(localEnd)
-        needsDisplay = true
     }
 
     func finishCurrentAnnotation() {

@@ -2,6 +2,8 @@ import AppKit
 import Carbon.HIToolbox
 import MyPasteCore
 
+/// 快捷键录制框：与设置窗口的次按钮同一套底色 / 描边 / 高度。
+/// 系统圆角按钮是冷灰渐变 + 录制时变成系统蓝，放在暖色卡片里像另一个应用的控件。
 public final class ShortcutRecorderButton: NSButton {
     public var shortcut: Shortcut {
         didSet { updateTitle() }
@@ -9,6 +11,10 @@ public final class ShortcutRecorderButton: NSButton {
     public var onRecord: ((Shortcut) -> Void)?
 
     private var isRecording = false
+    private var isHovering = false {
+        didSet { updateAppearance(animated: true) }
+    }
+    private var trackingAreaRef: NSTrackingArea?
     private var eventMonitor: Any?
     private var resignObserver: NSObjectProtocol?
     private static weak var activeRecorder: ShortcutRecorderButton?
@@ -18,17 +24,19 @@ public final class ShortcutRecorderButton: NSButton {
 
     public init(shortcut: Shortcut) {
         self.shortcut = shortcut
-        super.init(frame: NSRect(x: 0, y: 0, width: 176, height: 26))
-        bezelStyle = .rounded
+        super.init(frame: NSRect(x: 0, y: 0, width: 176, height: PrefsTheme.controlHeight))
+        isBordered = false
+        bezelStyle = .regularSquare
         controlSize = .regular
         focusRingType = .none
-        font = NSFont.monospacedSystemFont(ofSize: 12, weight: .medium)
+        wantsLayer = true
+        layer?.cornerRadius = PrefsTheme.controlCornerRadius
         alignment = .center
         target = self
         action = #selector(toggleRecording)
         translatesAutoresizingMaskIntoConstraints = false
         widthAnchor.constraint(equalToConstant: 176).isActive = true
-        heightAnchor.constraint(equalToConstant: 26).isActive = true
+        heightAnchor.constraint(equalToConstant: PrefsTheme.controlHeight).isActive = true
         setAccessibilityLabel("录制快捷键")
         updateTitle()
     }
@@ -61,6 +69,22 @@ public final class ShortcutRecorderButton: NSButton {
         }
     }
 
+    public override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingAreaRef { removeTrackingArea(trackingAreaRef) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingAreaRef = area
+    }
+
+    public override func mouseEntered(with event: NSEvent) { isHovering = true }
+    public override func mouseExited(with event: NSEvent) { isHovering = false }
+
     @objc private func toggleRecording() {
         if isRecording {
             endRecording()
@@ -75,8 +99,7 @@ public final class ShortcutRecorderButton: NSButton {
         isRecording = true
         Self.onRecordingStateChange?(true)
         title = "请按下快捷键…"
-        bezelColor = .controlAccentColor
-        contentTintColor = .white
+        updateAppearance(animated: true)
         window?.makeKey()
         eventMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
@@ -114,9 +137,8 @@ public final class ShortcutRecorderButton: NSButton {
             Self.activeRecorder = nil
         }
         Self.onRecordingStateChange?(false)
-        bezelColor = nil
-        contentTintColor = nil
         updateTitle()
+        updateAppearance(animated: true)
     }
 
     private func cleanupMonitor() {
@@ -129,6 +151,33 @@ public final class ShortcutRecorderButton: NSButton {
     private func updateTitle() {
         guard !isRecording else { return }
         title = shortcut.displayString
+        updateAppearance(animated: false)
+    }
+
+    /// 录制态用强调色实心 + 白字，其余时候与次按钮一致（悬停加深）
+    private func updateAppearance(animated: Bool) {
+        let fill: NSColor
+        let textColor: NSColor
+        if isRecording {
+            fill = PrefsTheme.accent
+            textColor = .white
+        } else {
+            fill = isHovering ? PrefsTheme.secondaryHoverFill : PrefsTheme.secondaryFill
+            textColor = PrefsTheme.primaryText
+        }
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(animated ? 0.16 : 0)
+        layer?.backgroundColor = fill.cgColor
+        layer?.borderWidth = isRecording ? 0 : 1
+        layer?.borderColor = PrefsTheme.controlBorder.cgColor
+        CATransaction.commit()
+        attributedTitle = NSAttributedString(
+            string: title,
+            attributes: [
+                .font: NSFont.monospacedSystemFont(ofSize: 12.5, weight: .medium),
+                .foregroundColor: textColor,
+            ]
+        )
     }
 
     private static func isAllowedGlobally(_ shortcut: Shortcut) -> Bool {

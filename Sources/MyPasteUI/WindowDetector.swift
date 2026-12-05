@@ -17,10 +17,19 @@ public struct DetectedWindow {
     }
 }
 
-public final class WindowDetector {
+public final class WindowDetector: @unchecked Sendable {
+    /// 窗口列表是全局的：多屏会话共享一份快照，避免每块屏幕各查一次
+    static let shared = WindowDetector()
+
+    private struct Snapshot: @unchecked Sendable {
+        let windows: [[String: Any]]
+    }
+
     private var cachedWindows: [[String: Any]] = []
     private var cacheDate = Date.distantPast
     private let cacheInterval: TimeInterval = 0.12
+    private var isRefreshing = false
+    private static let refreshQueue = DispatchQueue(label: "com.mypaste.windowdetector", qos: .userInitiated)
 
     public init() {}
 
@@ -77,12 +86,35 @@ public final class WindowDetector {
 
     private func windowList() -> [[String: Any]] {
         let now = Date()
-        if !cachedWindows.isEmpty, now.timeIntervalSince(cacheDate) < cacheInterval {
+        if !cachedWindows.isEmpty {
+            if now.timeIntervalSince(cacheDate) >= cacheInterval { requestRefresh() }
             return cachedWindows
         }
-        let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
-        cachedWindows = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] ?? []
+        // 首次查询同步做：否则会话刚开始的窗口高亮要等后台结果才出现
+        cachedWindows = Self.copyWindowList()
         cacheDate = now
         return cachedWindows
+    }
+
+    /// 过期后在后台刷新，主线程先用旧快照。
+    /// CGWindowListCopyWindowInfo 是跨进程查询，窗口多时几毫秒起，
+    /// 放在主线程会周期性卡住十字线跟随鼠标。
+    private func requestRefresh() {
+        guard !isRefreshing else { return }
+        isRefreshing = true
+        Self.refreshQueue.async { [weak self] in
+            let snapshot = Snapshot(windows: Self.copyWindowList())
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.cachedWindows = snapshot.windows
+                self.cacheDate = Date()
+                self.isRefreshing = false
+            }
+        }
+    }
+
+    private static func copyWindowList() -> [[String: Any]] {
+        let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+        return CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] ?? []
     }
 }

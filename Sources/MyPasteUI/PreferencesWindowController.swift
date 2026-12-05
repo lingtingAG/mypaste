@@ -16,12 +16,18 @@ private final class PreferencesRootView: NSView {
 ///
 /// 固定浅色、不跟随系统深色：设置是「阅读与配置」场景，暖底 + 陶土橙强调色比系统灰更耐看；
 /// 截图覆盖层仍保持深色浮层（`UITheme`），两者职责不同，不要混用这里的色值。
-private enum PrefsTheme {
+/// internal：`ShortcutRecorderButton` 也在设置窗口里用，必须和按钮 / 弹出框同一套色。
+enum PrefsTheme {
     static let windowBackground = NSColor(srgbRed: 0.961, green: 0.945, blue: 0.910, alpha: 1)
     static let sidebarBackground = NSColor(srgbRed: 0.933, green: 0.910, blue: 0.867, alpha: 1)
     static let cardBackground = NSColor(srgbRed: 1.0, green: 0.994, blue: 0.976, alpha: 1)
     static let cardBorder = NSColor(srgbRed: 0.886, green: 0.859, blue: 0.800, alpha: 1)
     static let separator = NSColor(srgbRed: 0.914, green: 0.890, blue: 0.839, alpha: 1)
+    /// 控件描边：比卡片描边深一档。按钮 / 录制框 / 弹出框靠它才看得出边界，
+    /// 直接复用 cardBorder 会和卡片融成一片。
+    static let controlBorder = NSColor(srgbRed: 0.835, green: 0.800, blue: 0.733, alpha: 1)
+    /// 滚动条滑块：主题暖灰（≈ tertiaryText 半透明），不用系统冷灰
+    static let scrollerKnob = NSColor(srgbRed: 0.580, green: 0.553, blue: 0.510, alpha: 0.7)
     static let primaryText = NSColor(srgbRed: 0.169, green: 0.165, blue: 0.153, alpha: 1)
     static let secondaryText = NSColor(srgbRed: 0.420, green: 0.396, blue: 0.361, alpha: 1)
     static let tertiaryText = NSColor(srgbRed: 0.580, green: 0.553, blue: 0.510, alpha: 1)
@@ -36,6 +42,8 @@ private enum PrefsTheme {
 
     static let cardCornerRadius: CGFloat = 12
     static let controlCornerRadius: CGFloat = 8
+    /// 控件统一高度：次按钮 / 录制框 / 弹出框同高，一行里并排才齐
+    static let controlHeight: CGFloat = 26
 
     /// 衬线标题：Claude 风格的页面标题用衬线体，正文仍用系统无衬线
     static func serif(size: CGFloat, weight: NSFont.Weight = .regular) -> NSFont {
@@ -68,6 +76,185 @@ private enum PrefsMotion {
 
         layer.add(fade, forKey: "prefs.rise.fade")
         layer.add(slide, forKey: "prefs.rise.slide")
+    }
+}
+
+/// 主题滚动条：覆盖式（不占布局宽度、滚动时才浮现），滑块用主题暖灰而不是系统冷灰。
+/// 系统旧式滚动条是 17pt 宽的灰槽，会挤掉内容区宽度并在暖色窗口里显得突兀。
+///
+/// 覆盖式的可见性由这里自己管：AppKit 只在滚动期间调用 `draw(_:)`，
+/// 其余时刻（切页、窗口重绘）若照画就会留下一条不该有的滑块，所以按"最近一次滚动"算透明度。
+final class PrefsScroller: NSScroller {
+    /// 强制覆盖式：实测在 NSScroller 子类上给 `scrollerStyle` 赋值（init 内或外部）都不生效，
+    /// 只有覆写 getter 才会走覆盖式几何（6pt 细滑块、不占布局宽度）。
+    override var scrollerStyle: NSScroller.Style {
+        get { .overlay }
+        set { super.scrollerStyle = newValue }
+    }
+
+    private var lastActivity = Date.distantPast
+    private var fadeTimer: Timer?
+    private var boundsObserver: NSObjectProtocol?
+    private var trackingAreaRef: NSTrackingArea?
+    private static let holdDuration: TimeInterval = 1.0
+    private static let fadeDuration: TimeInterval = 0.3
+
+    deinit {
+        fadeTimer?.invalidate()
+        if let boundsObserver {
+            NotificationCenter.default.removeObserver(boundsObserver)
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let observer = boundsObserver {
+            NotificationCenter.default.removeObserver(observer)
+            boundsObserver = nil
+        }
+        fadeTimer?.invalidate()
+        fadeTimer = nil
+        lastActivity = .distantPast
+        // 滚动（含拖动滑块）都会改裁剪视图的 bounds；布局阶段的 doubleValue 变动不算用户滚动
+        guard let clipView = (superview as? NSScrollView)?.contentView else { return }
+        boundsObserver = NotificationCenter.default.addObserver(
+            forName: NSView.boundsDidChangeNotification,
+            object: clipView,
+            queue: .main
+        ) { [weak self] _ in
+            self?.noteActivity()
+        }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingAreaRef { removeTrackingArea(trackingAreaRef) }
+        // 与系统一致：指针移到滚动条区域就浮现滑块，方便直接拖动
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingAreaRef = area
+    }
+
+    override func mouseEntered(with event: NSEvent) { noteActivity() }
+
+    override func mouseDown(with event: NSEvent) {
+        noteActivity()
+        super.mouseDown(with: event)
+    }
+
+    private func noteActivity() {
+        lastActivity = Date()
+        needsDisplay = true
+        guard fadeTimer == nil else { return }
+        // 淡出期间持续重绘；用 common 模式，滚动追踪期间也能跑
+        let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            self.needsDisplay = true
+            if self.knobAlpha <= 0 {
+                self.fadeTimer?.invalidate()
+                self.fadeTimer = nil
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        fadeTimer = timer
+    }
+
+    private var knobAlpha: CGFloat {
+        let elapsed = Date().timeIntervalSince(lastActivity)
+        if elapsed <= Self.holdDuration { return 1 }
+        return max(0, 1 - CGFloat((elapsed - Self.holdDuration) / Self.fadeDuration))
+    }
+
+    /// 整块自绘：覆盖式滚动条不走 `drawKnob()`（实测 AppKit 在 `draw(_:)` 里自己画滑块），
+    /// 所以这里不调 super——系统灰槽与系统滑块都不出现，只剩主题滑块。
+    override func draw(_ dirtyRect: NSRect) {
+        // 内容不足一屏时没有可滚动的范围，不画任何东西
+        guard isEnabled, knobProportion > 0, knobProportion < 1 else { return }
+        let alpha = knobAlpha
+        guard alpha > 0 else { return }
+        drawKnob(alpha: alpha)
+    }
+
+    override func drawKnob() {
+        drawKnob(alpha: 1)
+    }
+
+    private func drawKnob(alpha: CGFloat) {
+        let knob = rect(for: .knob)
+        guard knob.width > 0, knob.height > 0 else { return }
+        // 覆盖式滑块本身已是 6pt 细条；万一样式回落到旧式（11pt），也只画同样宽的细条
+        let width = min(knob.width, 6)
+        let bar = NSRect(
+            x: knob.midX - width / 2,
+            y: knob.minY,
+            width: width,
+            height: knob.height
+        )
+        let path = NSBezierPath(
+            roundedRect: bar,
+            xRadius: bar.width / 2,
+            yRadius: bar.width / 2
+        )
+        PrefsTheme.scrollerKnob.withAlphaComponent(PrefsTheme.scrollerKnob.alphaComponent * alpha).setFill()
+        path.fill()
+    }
+
+    /// 不画轨道：暖米白底上留一条灰槽会显脏
+    override func drawKnobSlot(in slotRect: NSRect, highlight flag: Bool) {}
+}
+
+/// 强制覆盖式滚动条的滚动视图：滚动视图自己的 `scrollerStyle` 也得覆写，
+/// 否则它仍按旧式给滚动条留 17pt 布局宽度（文档比可视区宽，触控板能横向拖动内容）。
+final class PrefsScrollView: NSScrollView {
+    override var scrollerStyle: NSScroller.Style {
+        get { .overlay }
+        set { super.scrollerStyle = newValue }
+    }
+}
+
+/// 主题弹出框：与次按钮同一套底色 / 描边 / 高度，
+/// 系统弹出框的冷灰渐变边框混进暖色卡片会像另一个应用。
+final class PrefsPopUpButton: NSPopUpButton {
+    init() {
+        super.init(frame: .zero, pullsDown: false)
+        isBordered = false
+        bezelStyle = .regularSquare
+        wantsLayer = true
+        layer?.cornerRadius = PrefsTheme.controlCornerRadius
+        layer?.backgroundColor = PrefsTheme.secondaryFill.cgColor
+        layer?.borderWidth = 1
+        layer?.borderColor = PrefsTheme.controlBorder.cgColor
+        controlSize = .regular
+        font = NSFont.systemFont(ofSize: 13, weight: .regular)
+        translatesAutoresizingMaskIntoConstraints = false
+        heightAnchor.constraint(equalToConstant: PrefsTheme.controlHeight).isActive = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// 选中项变化后重刷标题颜色：系统标题默认是 labelColor，与主题正文色不一致
+    func refreshTitle() {
+        attributedTitle = NSAttributedString(
+            string: title,
+            attributes: [
+                .font: NSFont.systemFont(ofSize: 13, weight: .regular),
+                .foregroundColor: isEnabled ? PrefsTheme.primaryText : PrefsTheme.tertiaryText,
+            ]
+        )
+    }
+
+    override func selectItem(at index: Int) {
+        super.selectItem(at: index)
+        refreshTitle()
+    }
+
+    override var isEnabled: Bool {
+        didSet { refreshTitle() }
     }
 }
 
@@ -331,6 +518,15 @@ private final class SettingsButton: NSButton {
     override func mouseEntered(with event: NSEvent) { isHovering = true }
     override func mouseExited(with event: NSEvent) { isHovering = false }
 
+    /// 无边框按钮的固有尺寸只有文字本身：不给内边距，文字会贴到圆角描边上
+    override var intrinsicContentSize: NSSize {
+        let base = super.intrinsicContentSize
+        return NSSize(
+            width: base.width + 28,
+            height: max(PrefsTheme.controlHeight, base.height + 10)
+        )
+    }
+
     /// 改标题后要重刷主题色：标题颜色是通过 `attributedTitle` 画的，只改 `title` 不会带上颜色
     func setTitleText(_ text: String) {
         title = text
@@ -352,7 +548,7 @@ private final class SettingsButton: NSButton {
         CATransaction.setAnimationDuration(animated ? 0.16 : 0)
         layer?.backgroundColor = background.cgColor
         layer?.borderWidth = style == .secondary ? 1 : 0
-        layer?.borderColor = PrefsTheme.cardBorder.cgColor
+        layer?.borderColor = PrefsTheme.controlBorder.cgColor
         CATransaction.commit()
         attributedTitle = NSAttributedString(
             string: title,
@@ -646,9 +842,10 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
     // MARK: - 分页
 
     private func makePageScrollView(for page: PreferencesPage) -> NSScrollView {
-        let scrollView = NSScrollView()
+        let scrollView = PrefsScrollView()
         scrollView.hasVerticalScroller = true
         scrollView.drawsBackground = false
+        scrollView.verticalScroller = PrefsScroller()
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         // 文档视图必须翻转：内容自上而下排布，翻转后滚动条初始位置才是顶部
         let document = PreferencesRootView()
@@ -671,7 +868,12 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
             }
         }
 
+        // 文档宽度跟随可视区（优先级放低：内容宽度约束优先，避免两者打架）
+        let widthMatch = document.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor)
+        widthMatch.priority = .defaultHigh
+
         NSLayoutConstraint.activate([
+            widthMatch,
             content.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 32),
             content.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -32),
             content.topAnchor.constraint(equalTo: document.topAnchor, constant: 30),
@@ -821,55 +1023,50 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         folderStack.alignment = .centerY
         folderStack.spacing = 10
 
-        let historyPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+        let historyPopup = PrefsPopUpButton()
         for limit in [20, 50, 100, 200] {
             historyPopup.addItem(withTitle: "\(limit) 张")
             historyPopup.lastItem?.tag = limit
         }
         historyPopup.target = self
         historyPopup.action = #selector(historyLimitChanged(_:))
-        historyPopup.controlSize = .regular
         self.historyPopup = historyPopup
 
-        let historyDiskPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+        let historyDiskPopup = PrefsPopUpButton()
         for limit in [200, 500, 1024, 2048] {
             historyDiskPopup.addItem(withTitle: "\(limit) MB")
             historyDiskPopup.lastItem?.tag = limit
         }
         historyDiskPopup.target = self
         historyDiskPopup.action = #selector(historyDiskLimitChanged(_:))
-        historyDiskPopup.controlSize = .regular
         self.historyDiskPopup = historyDiskPopup
 
-        let saveFormatPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+        let saveFormatPopup = PrefsPopUpButton()
         for format in SaveFormat.allCases {
             saveFormatPopup.addItem(withTitle: format.displayName)
             saveFormatPopup.lastItem?.representedObject = format.rawValue
         }
         saveFormatPopup.target = self
         saveFormatPopup.action = #selector(saveFormatChanged(_:))
-        saveFormatPopup.controlSize = .regular
         self.saveFormatPopup = saveFormatPopup
 
         // 档位含默认 0.92，避免 syncState 找不到对应项
-        let jpegQualityPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+        let jpegQualityPopup = PrefsPopUpButton()
         for quality in [100, 92, 85, 75, 60] {
             jpegQualityPopup.addItem(withTitle: quality == 92 ? "92%（默认）" : "\(quality)%")
             jpegQualityPopup.lastItem?.tag = quality
         }
         jpegQualityPopup.target = self
         jpegQualityPopup.action = #selector(jpegQualityChanged(_:))
-        jpegQualityPopup.controlSize = .regular
         self.jpegQualityPopup = jpegQualityPopup
 
-        let delayPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+        let delayPopup = PrefsPopUpButton()
         for (title, seconds) in [("立即", 0), ("3 秒", 3), ("5 秒", 5)] {
             delayPopup.addItem(withTitle: title)
             delayPopup.lastItem?.tag = seconds
         }
         delayPopup.target = self
         delayPopup.action = #selector(captureDelayChanged(_:))
-        delayPopup.controlSize = .regular
         delayPopup.toolTip = "倒计时期间可先打开菜单或提示，按 Esc 取消"
         self.delayPopup = delayPopup
 

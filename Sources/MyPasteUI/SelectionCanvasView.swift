@@ -63,7 +63,7 @@ public final class SelectionCanvasView: NSView, EditorToolbarDelegate {
 
     let captured: CapturedScreen
     let mode: CaptureInteractionMode
-    let windowDetector = WindowDetector()
+    let windowDetector = WindowDetector.shared
 
     var selection: CGRect?
     var annotations: [Annotation] = [] {
@@ -133,6 +133,8 @@ public final class SelectionCanvasView: NSView, EditorToolbarDelegate {
     var inProgressStrokePointCount: Int { strokePoints?.count ?? 0 }
     /// 测试用：最近一次光标脏区（取色 / 未选区移动）
     var lastCursorInvalidationRects: [CGRect] = []
+    /// 测试用：最近一次拖动脏区（拖选 / 移动缩放选区 / 绘制标注 / 拖动标注）
+    var lastDragInvalidationRects: [CGRect] = []
     var movingAnnotationSnapshot: [Annotation]?
     var movingAnnotationDidChange = false
     // 连续方向键微调合并为一次撤销记录，避免长按刷满撤销栈

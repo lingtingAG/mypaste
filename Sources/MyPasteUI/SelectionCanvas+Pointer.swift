@@ -20,8 +20,11 @@ extension SelectionCanvasView {
         guard mode == .edit, selection == nil, case .none = dragState else { return }
         let detected = windowDetector.window(at: point, on: captured.screen)
         if detected?.windowID != hoveredWindow?.windowID || detected?.localRect != hoveredWindow?.localRect {
+            let old = hoveredWindow?.localRect
             hoveredWindow = detected
-            needsDisplay = true
+            // 高亮只落在旧 / 新窗口矩形内（含 2pt 描边与标题胶囊），标脏这两块即可，
+            // 不必为每次换窗口整屏重绘
+            invalidateRects([old, detected?.localRect].compactMap { $0.map { $0.insetBy(dx: -4, dy: -4) } })
         }
     }
 

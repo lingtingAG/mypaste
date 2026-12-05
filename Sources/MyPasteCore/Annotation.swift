@@ -211,6 +211,24 @@ public struct Annotation: Identifiable, Equatable, Sendable {
         }
     }
 
+    /// 实际绘制范围（含描边 / 箭头翼 / 荧光笔线宽外扩），用于局部重绘脏区。
+    /// `bounds` 只按 `lineWidth` 外扩，而荧光笔按 `max(8, lineWidth * 3.6)` 画、
+    /// 箭头翼按 `headLength * 0.46` 展开：线宽大时两者都会超出 `bounds`，
+    /// 脏区取小会在画布上残留旧笔画的边缘。
+    public var drawnBounds: CGRect {
+        switch kind {
+        case .marker:
+            let half = max(8, lineWidth * 3.6) / 2 + 2
+            return bounds.insetBy(dx: -half, dy: -half)
+        case let .arrow(from, to):
+            let length = hypot(to.x - from.x, to.y - from.y)
+            let headHalfWidth = min(max(11, lineWidth * 4.2), length) * 0.46 + 2
+            return bounds.insetBy(dx: -headHalfWidth, dy: -headHalfWidth)
+        default:
+            return bounds
+        }
+    }
+
     public func hitTest(_ point: CGPoint, tolerance: CGFloat = 6) -> Bool {
         switch kind {
         case let .rectangle(rect), let .ellipse(rect), let .mosaic(rect), let .blur(rect):
