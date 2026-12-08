@@ -16,7 +16,8 @@ final class PinImageBacking {
     private var pendingResizeSize: CGSize?
     /// 同尺寸去重时登记的 completion：在途请求落地（或被作废）时统一交付，
     /// 不在排队当下立即调用（那会破坏"completion=请求已落地"的契约）。
-    private var pendingResizeCompletions: [() -> Void] = []
+    /// completion 带着登记时的请求代次。旧请求落地只能交付自己的，不能把更新请求的一起清掉。
+    private var pendingResizeCompletions: [(UInt64, () -> Void)] = []
     /// 离屏渲染兜底用的同步重采样结果
     private var offscreenFallbackImage: CGImage?
     private var displayRequestID: UInt64 = 0
@@ -50,6 +51,10 @@ final class PinImageBacking {
 
     /// 测试用：异步解码前睡眠，便于制造过期请求。
     static var testingDecodeDelay: TimeInterval = 0
+
+    /// 测试用：主线程核对请求代次之前调用。
+    /// 在这里插入更新的重建，才能稳定复现「旧请求落地时清掉了新请求的 completion」。
+    static var testingBeforeApply: (() -> Void)?
 
     private static let probeLock = NSLock()
     private static var lastThumbnailMaxPixelSize = 0
@@ -102,10 +107,18 @@ final class PinImageBacking {
         flushPendingResizeCompletions()
     }
 
-    private func flushPendingResizeCompletions() {
-        let pending = pendingResizeCompletions
-        pendingResizeCompletions = []
-        for completion in pending { completion() }
+    /// request 为 nil 时交付全部（隐藏作废、同步命中已有尺寸）。
+    /// 指定代次时只交付那一次请求登记的 completion。
+    private func flushPendingResizeCompletions(matching request: UInt64? = nil) {
+        let pending: [(UInt64, () -> Void)]
+        if let request {
+            pending = pendingResizeCompletions.filter { $0.0 == request }
+            pendingResizeCompletions.removeAll { $0.0 == request }
+        } else {
+            pending = pendingResizeCompletions
+            pendingResizeCompletions = []
+        }
+        for item in pending { item.1() }
     }
 
     func rebuildDisplay(pointSize: CGSize, backingScale: CGFloat, completion: (() -> Void)? = nil) {
@@ -114,7 +127,7 @@ final class PinImageBacking {
         if pendingResizeSize == CGSize(width: width, height: height) {
             // 同尺寸的重采样已经在途：不重复排队（整图缩放在 5K 上很贵）。
             // completion 登记到在途请求落地时交付，而不是现在立即调用。
-            if let completion { pendingResizeCompletions.append(completion) }
+            if let completion { pendingResizeCompletions.append((displayRequestID, completion)) }
             return
         }
         if let source = originalImage {
@@ -135,18 +148,20 @@ final class PinImageBacking {
         }
         displayRequestID &+= 1
         let request = displayRequestID
-        pendingResizeSize = nil
         if let displayImage, displayImage.width == width, displayImage.height == height {
+            pendingResizeSize = nil
             completion?()
             return
         }
         guard let url = originalFileURL else {
+            pendingResizeSize = nil
             if let displayImage {
                 rebuildDisplay(from: displayImage, pointSize: pointSize, backingScale: backingScale)
             }
             completion?()
             return
         }
+        pendingResizeSize = CGSize(width: width, height: height)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let delay = Self.testingDecodeDelay
             if delay > 0 { Thread.sleep(forTimeInterval: delay) }
@@ -156,16 +171,17 @@ final class PinImageBacking {
                     completion?()
                     return
                 }
+                Self.testingBeforeApply?()
                 guard self.displayRequestID == request else {
-                    self.flushPendingResizeCompletions()
+                    self.flushPendingResizeCompletions(matching: request)
                     completion?()
                     return
                 }
                 if let loaded {
                     self.displayImage = loaded
-                    self.pendingResizeSize = nil
                 }
-                self.flushPendingResizeCompletions()
+                self.pendingResizeSize = nil
+                self.flushPendingResizeCompletions(matching: request)
                 completion?()
             }
         }
@@ -197,20 +213,23 @@ final class PinImageBacking {
         completion: (() -> Void)? = nil
     ) {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let delay = Self.testingDecodeDelay
+            if delay > 0 { Thread.sleep(forTimeInterval: delay) }
             let resized = Self.resized(source, width: width, height: height) ?? source
             DispatchQueue.main.async {
                 guard let self else {
                     completion?()
                     return
                 }
+                Self.testingBeforeApply?()
                 guard self.displayRequestID == request else {
-                    self.flushPendingResizeCompletions()
+                    self.flushPendingResizeCompletions(matching: request)
                     completion?()
                     return
                 }
                 self.displayImage = resized
                 self.pendingResizeSize = nil
-                self.flushPendingResizeCompletions()
+                self.flushPendingResizeCompletions(matching: request)
                 self.onDisplayReady?()
                 completion?()
             }

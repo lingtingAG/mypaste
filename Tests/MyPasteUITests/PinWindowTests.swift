@@ -1,5 +1,6 @@
 import AppKit
 import XCTest
+@testable import MyPasteCore
 @testable import MyPasteUI
 
 /// 贴图窗口回归：
@@ -14,6 +15,8 @@ final class PinWindowTests: XCTestCase {
     override func setUp() {
         super.setUp()
         _ = NSApplication.shared
+        PinImageBacking.testingDecodeDelay = 0
+        PinImageBacking.testingBeforeApply = nil
     }
 
     override func tearDown() {
@@ -89,6 +92,67 @@ final class PinWindowTests: XCTestCase {
         waitUntil(5) { firstDone && dedupDone }
         XCTAssertTrue(dedupDone, "在途落地后应交付去重登记的 completion")
         XCTAssertEqual(backing.currentDisplayImage?.width, 80)
+    }
+
+    /// 从文件恢复后再要一次同样的显示尺寸，应并进已经在途的那次解码。
+    /// 窗口 show() 会再请求一次，不能把第一次结果作废后再解一遍。
+    func testFileBackedSameSizeRebuildDoesNotStartAnotherDecode() throws {
+        defer { PinImageBacking.testingDecodeDelay = 0 }
+        let image = Self.makeImage(width: 240, height: 120)
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mypaste-pin-dedup-\(UUID().uuidString).png")
+        try ImageExporter.write(image, to: url, jpegQuality: 1)
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        PinImageBacking.testingDecodeDelay = 0.2
+        let backing = PinImageBacking(
+            fileURL: url,
+            pixelSize: CGSize(width: 240, height: 120),
+            pointSize: CGSize(width: 240, height: 120),
+            backingScale: 1
+        )
+        let generation = backing.displayRequestGeneration
+        var finished = false
+        backing.rebuildDisplay(pointSize: CGSize(width: 240, height: 120), backingScale: 1) {
+            finished = true
+        }
+        XCTAssertEqual(
+            backing.displayRequestGeneration,
+            generation,
+            "同尺寸的第二次重建应并进在途解码，不能再解一次"
+        )
+        waitUntil(5) { backing.currentDisplayImage != nil && finished }
+        XCTAssertEqual(backing.currentDisplayImage?.width, 240)
+        XCTAssertEqual(backing.currentDisplayImage?.height, 120)
+        XCTAssertTrue(finished, "在途解码落地后应交付第二次登记的 completion")
+    }
+
+    /// 旧请求回到主线程、核对代次之前，如果已经有更新的同尺寸去重，
+    /// 不能把更新请求的 completion 提前交付。交付时显示位图必须是新尺寸。
+    func testStaleResizeDoesNotDeliverNewerDedupedCompletion() {
+        defer { PinImageBacking.testingBeforeApply = nil }
+        let backing = PinImageBacking(
+            image: Self.makeImage(width: 320, height: 240),
+            pointSize: CGSize(width: 160, height: 120),
+            backingScale: 1
+        )
+        XCTAssertEqual(backing.currentDisplayImage?.width, 160)
+
+        var widthWhenNewerDedupFired: Int?
+        PinImageBacking.testingBeforeApply = {
+            PinImageBacking.testingBeforeApply = nil
+            backing.rebuildDisplay(pointSize: CGSize(width: 40, height: 30), backingScale: 1)
+            backing.rebuildDisplay(pointSize: CGSize(width: 40, height: 30), backingScale: 1) {
+                widthWhenNewerDedupFired = backing.currentDisplayImage?.width
+            }
+        }
+        backing.rebuildDisplay(pointSize: CGSize(width: 80, height: 60), backingScale: 1)
+        waitUntil(5) { widthWhenNewerDedupFired != nil }
+        XCTAssertEqual(
+            widthWhenNewerDedupFired,
+            40,
+            "更新请求的 completion 交付时，显示位图应已是它要的尺寸"
+        )
     }
 
     /// 隐藏作废在途请求时，也要交付去重登记的 completion，不能让调用方悬挂

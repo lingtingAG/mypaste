@@ -222,8 +222,7 @@ extension SelectionCanvasView {
     }
 
     @objc public func copy(_ sender: Any?) {
-        guard selection != nil else { return }
-        session?.canvasRequestCopy(self)
+        requestCopy()
     }
 
     @objc public func undo(_ sender: Any?) {

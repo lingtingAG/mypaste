@@ -53,6 +53,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
             }
         }
         hotKeyFailures = reloadHotKeys()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(refreshStatusItemTooltip),
+            name: .myPasteSettingsDidChange,
+            object: settings
+        )
         _ = HistoryStore.shared
         pinBoard.restoreAll()
         if !settings.hasCompletedWelcome {
@@ -188,12 +194,20 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
             button.image = MenuBarIcon.image()
             button.imagePosition = .imageOnly
             button.setAccessibilityLabel("MyPaste")
-            button.toolTip = "MyPaste · \(settings.captureShortcut.displayString) 截图 · \(settings.pinShortcut.displayString) 贴图"
+            button.toolTip = statusItemTooltip
         }
         let menu = NSMenu()
         menu.delegate = self
         item.menu = menu
         statusItem = item
+    }
+
+    private var statusItemTooltip: String {
+        "MyPaste · \(settings.captureShortcut.displayString) 截图 · \(settings.pinShortcut.displayString) 贴图"
+    }
+
+    @objc private func refreshStatusItemTooltip() {
+        statusItem?.button?.toolTip = statusItemTooltip
     }
 
     public func menuNeedsUpdate(_ menu: NSMenu) {
@@ -427,6 +441,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
             let alert = NSAlert()
             alert.messageText = "剪贴板里没有图片或文字"
             alert.informativeText = "复制一张图片、一段文字或一个颜色值，再按 \(settings.pinShortcut.displayString)。"
+            // 截图覆盖窗是 .screenSaver。不抬高层级时，这个模态框会被盖住，但 runModal 仍在跑。
+            alert.window.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
             NSApp.activate()
             alert.runModal()
             return

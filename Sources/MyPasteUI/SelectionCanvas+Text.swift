@@ -172,8 +172,10 @@ extension SelectionCanvasView {
         currentColor = color
         textEditingToolbarStyle = nil
         tool = .move
-        // 提交过文字就不再弹引导：用户已经知道入口在哪
-        AppSettings.shared.hasUsedTextAnnotation = true
+        // 只有真的留下文字才关掉引导。空白提交没有标注，下次还要提示入口。
+        if !string.isEmpty {
+            AppSettings.shared.hasUsedTextAnnotation = true
+        }
         window?.makeFirstResponder(self)
         updateToolbarState()
         needsDisplay = true
@@ -219,9 +221,10 @@ extension SelectionCanvasView {
         guard let selection else { return proposed }
         let minX = selection.minX + 1
         let maxX = max(minX, selection.maxX - size.width - 1)
-        let bodyHeight = max(0, size.height - TextEditingBox.headerHeight)
+        // 表头可以露在选区上沿之外，文字本体在表头下面，底边按整框高度收。
+        // 只减文字高度会让正文落到选区外，导出时被裁掉。
         let minY = max(0, selection.minY - TextEditingBox.headerHeight)
-        let maxY = max(minY, selection.maxY - bodyHeight - 1)
+        let maxY = max(minY, selection.maxY - size.height - 1)
         return CGPoint(
             x: min(max(proposed.x, minX), maxX),
             y: min(max(proposed.y, minY), maxY)

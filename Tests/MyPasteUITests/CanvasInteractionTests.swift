@@ -188,6 +188,66 @@ final class CanvasInteractionTests: XCTestCase {
         XCTAssertEqual(canvas.selectedTextID, canvas.annotations[0].id)
     }
 
+    func testTextEditorClampKeepsBodyInsideSelection() throws {
+        drag(from: CGPoint(x: 50, y: 40), to: CGPoint(x: 450, y: 340))
+        let selection = try XCTUnwrap(canvas.selection)
+        canvas.beginTextEditing(at: CGPoint(x: selection.width - 24, y: selection.height - 6))
+        let box = try XCTUnwrap(canvas.textEditingBox)
+        XCTAssertLessThanOrEqual(
+            box.frame.maxY,
+            selection.maxY + 0.5,
+            "输入框底边（文字本体的底）不能落到选区外"
+        )
+        XCTAssertGreaterThanOrEqual(box.bodyOrigin.y, selection.minY - 0.5)
+    }
+
+    func testEmptyTextCommitDoesNotConsumeTextHint() throws {
+        let original = AppSettings.shared.hasUsedTextAnnotation
+        defer { AppSettings.shared.hasUsedTextAnnotation = original }
+        AppSettings.shared.hasUsedTextAnnotation = false
+
+        drag(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 500, y: 400))
+        press("t", keyCode: 17, modifiers: .command)
+        click(at: CGPoint(x: 200, y: 200))
+        let box = try XCTUnwrap(canvas.textEditingBox)
+        box.setText("   ")
+        canvas.commitTextEditing()
+
+        XCTAssertEqual(canvas.annotations.count, 0, "空白提交不应留下文字标注")
+        XCTAssertFalse(
+            AppSettings.shared.hasUsedTextAnnotation,
+            "没提交出文字时，文字引导还应保留"
+        )
+    }
+
+    func testToolSwitchStartsANewNudgeUndo() {
+        drag(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 500, y: 400))
+        press("r", keyCode: 15, modifiers: .command)
+        drag(from: CGPoint(x: 150, y: 150), to: CGPoint(x: 300, y: 250))
+        press("g", keyCode: 5, modifiers: .command)
+        click(at: CGPoint(x: 150, y: 200))
+
+        sendKey(keyCode: 123)
+        let afterFirstNudge = canvas.undoStackCount
+        XCTAssertGreaterThan(afterFirstNudge, 0)
+
+        canvas.selectTool(.pen)
+        canvas.selectTool(.move)
+        canvas.selectedAnnotationID = canvas.annotations[0].id
+        sendKey(keyCode: 123)
+        XCTAssertEqual(
+            canvas.undoStackCount,
+            afterFirstNudge + 1,
+            "切走再切回移动工具后，下一次微调应另记一条撤销"
+        )
+    }
+
+    func testMenuCopyWithoutAreaAsksForSelection() {
+        canvas.selection = CGRect(x: 20, y: 20, width: 0, height: 0)
+        canvas.copy(nil)
+        XCTAssertEqual(canvas.currentToastText, "请先选择区域")
+    }
+
     func testTextInputHintShowsUntilFirstTextIsCommitted() throws {
         let original = AppSettings.shared.hasUsedTextAnnotation
         defer { AppSettings.shared.hasUsedTextAnnotation = original }

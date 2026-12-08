@@ -1084,6 +1084,27 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(text, "hello")
     }
 
+    func testFileURLPasteboardKeepsPointSize() throws {
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("MyPasteTests-\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        let image = try makeTestImage(width: 80, height: 40)
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mypaste-pb-\(UUID().uuidString).png")
+        try ImageExporter.write(image, to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        pasteboard.clearContents()
+        XCTAssertTrue(pasteboard.writeObjects([url as NSURL]))
+        guard case let .image(restored, logicalSize)? = PasteboardReader.read(from: pasteboard) else {
+            return XCTFail("expected image content from a file URL")
+        }
+        XCTAssertEqual(restored.width, 80)
+        XCTAssertEqual(restored.height, 40)
+        let expected = NSImage(contentsOf: url)?.size
+        XCTAssertEqual(logicalSize?.width ?? -1, expected?.width ?? -2, accuracy: 0.5)
+        XCTAssertEqual(logicalSize?.height ?? -1, expected?.height ?? -2, accuracy: 0.5)
+    }
+
     func testTimestampedFileNames() {
         let date = Date(timeIntervalSince1970: 1_700_000_000)
         let name = ImageExporter.timestampedFileName(date: date)

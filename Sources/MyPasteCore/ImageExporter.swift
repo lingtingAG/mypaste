@@ -128,6 +128,7 @@ public enum PasteboardWriter {
 
 private final class LazyImageDataProvider: NSObject, NSPasteboardItemDataProvider {
     private let image: CGImage
+    private let cacheLock = NSLock()
     private var png: Data?
     private var tiff: Data?
 
@@ -136,18 +137,28 @@ private final class LazyImageDataProvider: NSObject, NSPasteboardItemDataProvide
     }
 
     func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
+        // AppKit 可能在不同线程上要数据和通知结束，缓存不能裸读写。
+        // setData 放在锁外，避免对方回调再进来时死锁。
+        let data: Data?
+        cacheLock.lock()
         if type == .png {
             if png == nil { png = ImageExporter.pngData(image) }
-            if let png { item.setData(png, forType: .png) }
+            data = png
         } else if type == .tiff {
             if tiff == nil { tiff = ImageExporter.tiffData(image) }
-            if let tiff { item.setData(tiff, forType: .tiff) }
+            data = tiff
+        } else {
+            data = nil
         }
+        cacheLock.unlock()
+        if let data { item.setData(data, forType: type) }
     }
 
     func pasteboardFinishedWithDataProvider(_ pasteboard: NSPasteboard) {
+        cacheLock.lock()
         png = nil
         tiff = nil
+        cacheLock.unlock()
     }
 }
 

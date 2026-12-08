@@ -7,6 +7,8 @@ extension SelectionCanvasView {
     func selectTool(_ newTool: Tool) {
         guard selection != nil else { return }
         commitTextEditing()
+        // 切工具结束这一轮方向键微调。否则下一次微调会并进上一条撤销。
+        nudgingSelectedAnnotation = false
         // 离开「移动」工具时取消标注选中，避免改颜色/线宽/填充误改上一笔。
         // 要改已有标注的样式，请先切回移动工具或再点选该标注。
         if newTool != .move {
