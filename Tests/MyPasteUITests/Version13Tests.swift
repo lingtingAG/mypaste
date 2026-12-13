@@ -91,37 +91,6 @@ final class Version13Tests: XCTestCase {
 
     // MARK: - 快捷键与主菜单的冲突
 
-    func testEditorShortcutsDoNotCollideWithMainMenu() throws {
-        // 字符串层面的比对：编辑器组合键不得与主菜单撞车。
-        // 真实分发路径由 testMainMenuDoesNotConsumeEditorShortcuts 覆盖
-        // （直接问菜单「这个组合你吃吗」）。
-        let menu = AppDelegate.makeMainMenu(target: nil)
-        var menuCombos: Set<String> = []
-        for item in menu.items {
-            guard let submenu = item.submenu else { continue }
-            for entry in submenu.items where !entry.keyEquivalent.isEmpty {
-                menuCombos.insert("\(entry.keyEquivalent.lowercased())|\(entry.keyEquivalentModifierMask.rawValue)")
-            }
-        }
-
-        // 这三个是安全共享：菜单动作与画布动作完全一致
-        // （复制 ⌘C → 画布 copy(_:)，撤销 ⌘Z / 重做 ⇧⌘Z → 画布 undo(_:)/redo(_:)）
-        let sharedWithSameAction: Set<String> = [
-            "c|\(NSEvent.ModifierFlags.command.rawValue)",
-            "z|\(NSEvent.ModifierFlags.command.rawValue)",
-            "z|\(NSEvent.ModifierFlags([.command, .shift]).rawValue)",
-        ]
-
-        for entry in SelectionCanvasView.commandShortcuts {
-            let combo = "\(entry.key)|\(entry.modifiers.rawValue)"
-            if sharedWithSameAction.contains(combo) { continue }
-            XCTAssertFalse(
-                menuCombos.contains(combo),
-                "编辑器组合键与主菜单冲突：\(SelectionCanvasView.shortcutLabel(key: entry.key, modifiers: entry.modifiers))"
-            )
-        }
-    }
-
     func testMainMenuDoesNotConsumeEditorShortcuts() throws {
         // 真实分发路径：主菜单的快捷键在事件进入第一响应者之前就被消费。
         // 这里直接问菜单「这个组合你吃吗」，而不是比对字符串。
