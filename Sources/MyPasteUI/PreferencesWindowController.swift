@@ -615,9 +615,8 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
     private var delayPopup: NSPopUpButton?
     private var permissionLabel: NSTextField?
     private var permissionButton: SettingsButton?
-    // 使用说明的说明行与快捷键表：快捷键被改动后要同步刷新
+    // 使用说明的说明行：快捷键被改动后要同步刷新
     private var usageIntroLabel: NSTextField?
-    private var usageShortcutsLabel: NSTextField?
     private var appActiveObserver: NSObjectProtocol?
 
     private var pageScrollViews: [PreferencesPage: NSScrollView] = [:]
@@ -1166,69 +1165,217 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
     private func makeUsageRows() -> [NSView] {
         let intro = NSTextField(wrappingLabelWithString: "")
         intro.font = NSFont.systemFont(ofSize: 13, weight: .regular)
-        intro.textColor = PrefsTheme.primaryText
+        intro.textColor = PrefsTheme.secondaryText
         intro.translatesAutoresizingMaskIntoConstraints = false
         intro.preferredMaxLayoutWidth = Self.contentWidth - 32
         usageIntroLabel = intro
 
-        let shortcuts = NSTextField(wrappingLabelWithString: "")
-        shortcuts.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
-        shortcuts.textColor = PrefsTheme.secondaryText
-        shortcuts.translatesAutoresizingMaskIntoConstraints = false
-        shortcuts.preferredMaxLayoutWidth = Self.contentWidth - 32
-        usageShortcutsLabel = shortcuts
-
-        let notes = NSTextField(wrappingLabelWithString: Self.usageNotes)
-        notes.font = NSFont.systemFont(ofSize: 13, weight: .regular)
-        notes.textColor = PrefsTheme.secondaryText
-        notes.translatesAutoresizingMaskIntoConstraints = false
-        notes.preferredMaxLayoutWidth = Self.contentWidth - 32
-
         let card = SettingsCardView()
         card.addRow(makePaddedRow(intro))
-        card.addRow(makePaddedRow(shortcuts))
-        card.addRow(makePaddedRow(notes))
+        card.addRow(makePaddedRow(Self.makeShortcutSection(
+            title: "截图编辑器",
+            entries: Self.editorShortcutEntries,
+            extraRows: Self.editorExtraRows
+        )))
+        card.addRow(makePaddedRow(Self.makeShortcutSection(title: "贴图窗口", entries: Self.pinShortcutEntries)))
+        card.addRow(makePaddedRow(Self.makeNotesList()))
         return [card]
     }
 
     /// 使用说明里的说明行当前文本（回归测试用）
     var usageIntroText: String { usageIntroLabel?.stringValue ?? "" }
 
-    /// 使用说明的文案：**从真实设置与命令表生成**，避免用户改过快捷键后说明失效
+    /// 使用说明的文案：**从真实设置生成**，避免用户改过快捷键后说明失效。
+    /// 不重复副标题已经说过的「悬停按钮可看到组合键」。
     private func makeUsageIntroText() -> String {
         let capture = settings.captureShortcut.displayString
         let pin = settings.pinShortcut.displayString
         return """
-        MyPaste 常驻菜单栏，按 \(capture) 截图、\(pin) 贴图。截图、标注、贴图与历史记录全部在本机处理，\
-        不联网、不上传、无需账号。截图编辑器里的功能按钮都配有组合键，按钮悬停可看到对应组合。
+        MyPaste 常驻菜单栏：按 \(capture) 截图，按 \(pin) 贴图。\
+        截图、标注、贴图与历史记录全部在本机处理，不联网、不上传、无需账号。
         """
     }
 
     /// 截图编辑器快捷键：直接读 SelectionCanvasView 的命令表
-    private static var usageShortcuts: String {
-        var rows: [[String]] = []
-        var current: [String] = []
-        let entries = SelectionCanvasView.commandShortcuts.map { entry -> String in
-            let label = SelectionCanvasView.shortcutLabel(key: entry.key, modifiers: entry.modifiers)
-            return "\(label) \(Self.commandName(entry.command))"
+    private static let editorShortcutEntries: [(key: String, name: String)] =
+        SelectionCanvasView.commandShortcuts.map { entry in
+            (
+                SelectionCanvasView.shortcutLabel(key: entry.key, modifiers: entry.modifiers),
+                commandName(entry.command)
+            )
         }
-        for entry in entries {
-            current.append(entry)
-            if current.count == 4 {
-                rows.append(current)
-                current = []
+
+    /// 名称较长、单独占一行的编辑器按键
+    private static let editorExtraRows: [(key: String, name: String)] = [
+        ("Enter", "复制并完成（文字输入中提交文字）"),
+        ("Esc", "取消截图（文字编辑时仅取消文字）"),
+        ("Delete", "删除选中文字（无选中文字时撤销上一步）")
+    ]
+
+    private static let pinShortcutEntries: [(key: String, name: String)] = [
+        ("⌘C", "复制"),
+        ("⌘S", "保存"),
+        ("Delete", "删除贴图"),
+        ("⌘W", "删除贴图"),
+        ("Esc", "隐藏贴图")
+    ]
+
+    /// 一组快捷键：小标题 + 键位网格。
+    /// 键列等宽、名称左对齐，列宽由约束等分——不再用等宽文本加空格拼伪表格。
+    /// 这里刻意不用 NSStackView：它对「等分列」的排布不可控，末行会被拉宽、标题会被推到右边。
+    private static func makeShortcutSection(
+        title: String,
+        entries: [(key: String, name: String)],
+        extraRows: [(key: String, name: String)] = []
+    ) -> NSView {
+        let section = NSView()
+        section.translatesAutoresizingMaskIntoConstraints = false
+        // 显式定宽：否则整组会收缩到内容的最小宽度（实测 464pt），列宽跟着变窄
+        section.widthAnchor.constraint(equalToConstant: Self.contentWidth - 32).isActive = true
+
+        let header = NSTextField(labelWithString: title)
+        header.font = NSFont.systemFont(ofSize: 13, weight: .medium)
+        header.textColor = PrefsTheme.primaryText
+        header.alignment = .left
+        header.translatesAutoresizingMaskIntoConstraints = false
+        section.addSubview(header)
+
+        var rows: [NSView] = []
+        let perRow = 4
+        var index = 0
+        while index < entries.count {
+            let slice = Array(entries[index..<min(index + perRow, entries.count)])
+            rows.append(makeShortcutRow(slice, columns: perRow))
+            index += perRow
+        }
+        // 名称较长：每行两对，名称列才放得下
+        var extraIndex = 0
+        while extraIndex < extraRows.count {
+            let slice = Array(extraRows[extraIndex..<min(extraIndex + 2, extraRows.count)])
+            rows.append(makeShortcutRow(slice, columns: 2))
+            extraIndex += 2
+        }
+
+        NSLayoutConstraint.activate([
+            header.topAnchor.constraint(equalTo: section.topAnchor),
+            header.leadingAnchor.constraint(equalTo: section.leadingAnchor),
+            header.trailingAnchor.constraint(lessThanOrEqualTo: section.trailingAnchor)
+        ])
+        var previous: NSView = header
+        for row in rows {
+            section.addSubview(row)
+            NSLayoutConstraint.activate([
+                row.topAnchor.constraint(equalTo: previous.bottomAnchor, constant: 10),
+                row.leadingAnchor.constraint(equalTo: section.leadingAnchor),
+                row.trailingAnchor.constraint(equalTo: section.trailingAnchor)
+            ])
+            previous = row
+        }
+        previous.bottomAnchor.constraint(equalTo: section.bottomAnchor).isActive = true
+        return section
+    }
+
+    private static func makeShortcutRow(_ entries: [(key: String, name: String)], columns: Int) -> NSView {
+        let row = NSView()
+        row.translatesAutoresizingMaskIntoConstraints = false
+
+        var padded = entries
+        // 末行不足时补空位，等分列宽才不会被最后一对拉宽
+        while padded.count < columns { padded.append((key: "", name: "")) }
+
+        let gap: CGFloat = 16
+        var pairs: [NSView] = []
+        for entry in padded {
+            let pair = makeShortcutPair(key: entry.key, name: entry.name)
+            row.addSubview(pair)
+            pairs.append(pair)
+        }
+        for (index, pair) in pairs.enumerated() {
+            NSLayoutConstraint.activate([
+                pair.topAnchor.constraint(equalTo: row.topAnchor),
+                pair.bottomAnchor.constraint(equalTo: row.bottomAnchor),
+                pair.widthAnchor.constraint(
+                    equalTo: row.widthAnchor,
+                    multiplier: 1 / CGFloat(columns),
+                    constant: -gap * CGFloat(columns - 1) / CGFloat(columns)
+                )
+            ])
+            if index == 0 {
+                pair.leadingAnchor.constraint(equalTo: row.leadingAnchor).isActive = true
+            } else {
+                pair.leadingAnchor.constraint(equalTo: pairs[index - 1].trailingAnchor, constant: gap).isActive = true
             }
         }
-        if !current.isEmpty { rows.append(current) }
+        pairs.last?.trailingAnchor.constraint(equalTo: row.trailingAnchor).isActive = true
+        return row
+    }
 
-        var text = "截图编辑器（覆盖层内）\n"
-        for row in rows {
-            text += "  " + row.map { $0.padding(toLength: 12, withPad: " ", startingAt: 0) }.joined() + "\n"
+    private static func makeShortcutPair(key: String, name: String) -> NSView {
+        let pair = NSView()
+        pair.translatesAutoresizingMaskIntoConstraints = false
+
+        let keyLabel = NSTextField(labelWithString: key)
+        keyLabel.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+        keyLabel.textColor = PrefsTheme.secondaryText
+        keyLabel.alignment = .left
+        keyLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let nameLabel = NSTextField(labelWithString: name)
+        nameLabel.font = NSFont.systemFont(ofSize: 13, weight: .regular)
+        nameLabel.textColor = PrefsTheme.primaryText
+        nameLabel.alignment = .left
+        nameLabel.lineBreakMode = .byTruncatingTail
+        nameLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        pair.addSubview(keyLabel)
+        pair.addSubview(nameLabel)
+        NSLayoutConstraint.activate([
+            keyLabel.leadingAnchor.constraint(equalTo: pair.leadingAnchor),
+            keyLabel.topAnchor.constraint(equalTo: pair.topAnchor),
+            keyLabel.bottomAnchor.constraint(equalTo: pair.bottomAnchor),
+            keyLabel.widthAnchor.constraint(equalToConstant: 44),
+            nameLabel.leadingAnchor.constraint(equalTo: keyLabel.trailingAnchor, constant: 8),
+            nameLabel.trailingAnchor.constraint(equalTo: pair.trailingAnchor),
+            nameLabel.centerYAnchor.constraint(equalTo: pair.centerYAnchor)
+        ])
+        return pair
+    }
+
+    /// 补充说明：每条一个加粗小标题 + 正文，竖向排列。
+    /// 之前是一整段连续文字，七个话题挤在一起，扫读时要自己找句子边界。
+    private static func makeNotesList() -> NSView {
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .width
+        stack.spacing = 12
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.widthAnchor.constraint(equalToConstant: Self.contentWidth - 32).isActive = true
+
+        for note in usageNotes {
+            let label = NSTextField(wrappingLabelWithString: "")
+            label.attributedStringValue = noteAttributed(lead: note.lead, body: note.body)
+            label.preferredMaxLayoutWidth = Self.contentWidth - 32
+            label.translatesAutoresizingMaskIntoConstraints = false
+            stack.addArrangedSubview(label)
         }
-        text += "  Enter 复制并完成（文字输入中提交文字）    Esc 取消\n"
-        text += "  Delete 删除选中文字（无选中文字时撤销上一步）\n"
-        text += "\n贴图窗口\n"
-        text += "  ⌘C 复制    ⌘S 保存    Delete 删除贴图    ⌘W 删除贴图    Esc 隐藏贴图"
+        return stack
+    }
+
+    private static func noteAttributed(lead: String, body: String) -> NSAttributedString {
+        let text = NSMutableAttributedString(
+            string: lead + "　",
+            attributes: [
+                .font: NSFont.systemFont(ofSize: 13, weight: .medium),
+                .foregroundColor: PrefsTheme.primaryText
+            ]
+        )
+        text.append(NSAttributedString(
+            string: body,
+            attributes: [
+                .font: NSFont.systemFont(ofSize: 13, weight: .regular),
+                .foregroundColor: PrefsTheme.secondaryText
+            ]
+        ))
         return text
     }
 
@@ -1245,16 +1392,13 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         }
     }
 
-    private static let usageNotes = """
-    贴图右键菜单里的「隐藏贴图」只是把贴图收起来，之后可从菜单栏「显示全部贴图」恢复；\
-    「删除贴图」会彻底移除这张贴图，不可恢复。贴图原图独立保存在本机，重启应用后仍会恢复；\
-    删除或清理历史记录不会影响仍打开的贴图。取色器模式下单击屏幕即可复制颜色，Esc 退出。\
-    单击已提交的矩形、椭圆、箭头、画笔、马赛克、模糊或序号标注后，可改颜色、粗细、位置和大小；\
-    矩形与椭圆只画边框，点边框才能选中。\
-    文本支持多行（Enter 换行，⌘Enter 确认）。无选区时按 ⌘P 会提示先选择区域。\
-    已有标注时不能再改选区（⌘A 或点击选区外都会提示），要换区域请按 Esc 重新截图；尚无标注时可重新拖选。\
-    可在设置或菜单栏中开启 3 秒或 5 秒截图倒计时，方便先打开菜单或提示；倒计时期间按 Esc 取消。
-    """
+    private static let usageNotes: [(lead: String, body: String)] = [
+        ("隐藏与删除", "「隐藏贴图」只是把贴图收起来，之后可从菜单栏「显示全部贴图」恢复；「删除贴图」会彻底移除这张贴图，不可恢复。"),
+        ("贴图与历史", "贴图原图单独存在本机，重启应用后仍会恢复；删除或清理历史记录不会影响仍打开的贴图。无选区时按 ⌘P 会提示先选择区域。"),
+        ("取色器", "单击屏幕即可复制颜色，Esc 退出。"),
+        ("标注与文字", "单击已提交的矩形、椭圆、箭头、画笔、马赛克、模糊或序号后，可改颜色、粗细、位置和大小；矩形与椭圆只画边框，点边框才能选中。文字支持多行：Enter 换行，⌘Enter 确认。"),
+        ("选区与倒计时", "已有标注时不能再改选区（⌘A 或点击选区外都会提示），要换区域请按 Esc 重新截图；尚无标注时可重新拖选。可在设置或菜单栏开启 3 秒或 5 秒倒计时，期间按 Esc 取消。")
+    ]
 
     private func displayPath(_ url: URL) -> String {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
@@ -1316,7 +1460,6 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
     private func syncState() {
         // 使用说明要跟着设置走：录制新快捷键或恢复默认后立刻刷新
         usageIntroLabel?.stringValue = makeUsageIntroText()
-        usageShortcutsLabel?.stringValue = Self.usageShortcuts
         captureRecorder?.shortcut = settings.captureShortcut
         pinRecorder?.shortcut = settings.pinShortcut
         fullScreenRecorder?.shortcut = settings.fullScreenShortcut
