@@ -177,57 +177,20 @@ public struct Annotation: Identifiable, Equatable, Sendable {
         self.lineWidth = lineWidth
     }
 
-    public var bounds: CGRect {
-        let pad = lineWidth + 4
-        switch kind {
-        case let .rectangle(rect), let .ellipse(rect):
-            return rect.insetBy(dx: -pad, dy: -pad)
-        case let .arrow(from, to):
-            return CGRect(
-                x: min(from.x, to.x),
-                y: min(from.y, to.y),
-                width: abs(to.x - from.x),
-                height: abs(to.y - from.y)
-            ).insetBy(dx: -pad, dy: -pad)
-        case let .pen(points), let .marker(points):
-            guard let first = points.first else { return .zero }
-            var minX = first.x, maxX = first.x, minY = first.y, maxY = first.y
-            for point in points.dropFirst() {
-                minX = min(minX, point.x)
-                maxX = max(maxX, point.x)
-                minY = min(minY, point.y)
-                maxY = max(maxY, point.y)
-            }
-            return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
-                .insetBy(dx: -pad, dy: -pad)
-        case let .text(origin, string, fontSize, wrapWidth):
-            return TextMetrics.textRect(origin: origin, string: string, fontSize: fontSize, wrapWidth: wrapWidth)
-                .insetBy(dx: -2, dy: -2)
-        case let .mosaic(rect), let .blur(rect):
-            return rect.insetBy(dx: -pad, dy: -pad)
-        case let .number(center, _):
-            let radius = Annotation.numberRadius(lineWidth: lineWidth)
-            return CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
-        }
+    /// 三种包围盒只在 `geometry` 里算一次：
+    /// `content` 是几何本体（缩放手柄与钳位用），`hit` 是命中与缓存用，
+    /// `painted` 是实际绘制范围（脏区用，必须覆盖 `hit`）。
+    /// 三者曾经各写一遍 switch，改一处忘另一处就会在画布上留下残影或让标注点不中。
+    public var geometry: AnnotationGeometry {
+        Annotation.geometry(for: kind, lineWidth: lineWidth)
     }
 
+    /// 命中与缓存用包围盒（含线宽外扩）。
+    public var bounds: CGRect { geometry.hit }
+
     /// 实际绘制范围（含描边 / 箭头翼 / 荧光笔线宽外扩），用于局部重绘脏区。
-    /// `bounds` 只按 `lineWidth` 外扩，而荧光笔按 `max(8, lineWidth * 3.6)` 画、
-    /// 箭头翼按 `headLength * 0.46` 展开：线宽大时两者都会超出 `bounds`，
-    /// 脏区取小会在画布上残留旧笔画的边缘。
-    public var drawnBounds: CGRect {
-        switch kind {
-        case .marker:
-            let half = max(8, lineWidth * 3.6) / 2 + 2
-            return bounds.insetBy(dx: -half, dy: -half)
-        case let .arrow(from, to):
-            let length = hypot(to.x - from.x, to.y - from.y)
-            let headHalfWidth = min(max(11, lineWidth * 4.2), length) * 0.46 + 2
-            return bounds.insetBy(dx: -headHalfWidth, dy: -headHalfWidth)
-        default:
-            return bounds
-        }
-    }
+    /// 脏区取小会在画布上残留旧笔画的边缘，所以 `painted` 必须覆盖 `hit`。
+    public var drawnBounds: CGRect { geometry.painted }
 
     public func hitTest(_ point: CGPoint, tolerance: CGFloat = 6) -> Bool {
         switch kind {
@@ -268,34 +231,7 @@ public struct Annotation: Identifiable, Equatable, Sendable {
     }
 
     /// 不含线宽外扩的几何包围盒，用于选中后的移动 / 缩放。
-    public var contentBounds: CGRect {
-        switch kind {
-        case let .rectangle(rect), let .ellipse(rect), let .mosaic(rect), let .blur(rect):
-            return rect
-        case let .arrow(from, to):
-            return CGRect(
-                x: min(from.x, to.x),
-                y: min(from.y, to.y),
-                width: max(abs(to.x - from.x), 1),
-                height: max(abs(to.y - from.y), 1)
-            )
-        case let .pen(points), let .marker(points):
-            guard let first = points.first else { return .zero }
-            var minX = first.x, maxX = first.x, minY = first.y, maxY = first.y
-            for point in points.dropFirst() {
-                minX = min(minX, point.x)
-                maxX = max(maxX, point.x)
-                minY = min(minY, point.y)
-                maxY = max(maxY, point.y)
-            }
-            return CGRect(x: minX, y: minY, width: max(maxX - minX, 1), height: max(maxY - minY, 1))
-        case let .text(origin, string, fontSize, wrapWidth):
-            return TextMetrics.textRect(origin: origin, string: string, fontSize: fontSize, wrapWidth: wrapWidth)
-        case let .number(center, _):
-            let radius = Annotation.numberRadius(lineWidth: lineWidth)
-            return CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
-        }
-    }
+    public var contentBounds: CGRect { geometry.content }
 
     public var supportsResize: Bool {
         switch kind {
@@ -401,5 +337,82 @@ public struct Annotation: Identifiable, Equatable, Sendable {
 
     private static func mapRect(_ rect: CGRect, _ transform: (CGPoint) -> CGPoint) -> CGRect {
         Geometry.normalizedRect(from: transform(rect.origin), to: transform(CGPoint(x: rect.maxX, y: rect.maxY)))
+    }
+}
+
+/// 一个标注的三种包围盒。
+/// `painted ⊇ hit ⊇ content` 是硬约束：脏区取小会留残影，命中取小会点不中。
+public struct AnnotationGeometry: Equatable, Sendable {
+    /// 几何本体：缩放手柄、钳位与映射用，不含任何外扩。
+    public let content: CGRect
+    /// 命中与缓存用（含线宽外扩）。
+    public let hit: CGRect
+    /// 实际绘制范围（脏区用）。必须覆盖 `hit`。
+    public let painted: CGRect
+}
+
+extension Annotation {
+    /// 三种包围盒的唯一计算入口。
+    /// 新增标注类型或改外扩规则时只能改这里，`bounds` / `drawnBounds` / `contentBounds`
+    /// 只是它的三个视图，不会再各算各的。
+    public static func geometry(for kind: AnnotationKind, lineWidth: CGFloat) -> AnnotationGeometry {
+        let pad = lineWidth + 4
+        switch kind {
+        case let .rectangle(rect), let .ellipse(rect), let .mosaic(rect), let .blur(rect):
+            let hit = rect.insetBy(dx: -pad, dy: -pad)
+            return AnnotationGeometry(content: rect, hit: hit, painted: hit)
+
+        case let .arrow(from, to):
+            let dx = abs(to.x - from.x)
+            let dy = abs(to.y - from.y)
+            let origin = CGPoint(x: min(from.x, to.x), y: min(from.y, to.y))
+            // 命中盒沿用未加 max(1) 的原始宽高，内容盒补到至少 1pt：两者历史上就是这个口径。
+            let hit = CGRect(origin: origin, size: CGSize(width: dx, height: dy))
+                .insetBy(dx: -pad, dy: -pad)
+            let content = CGRect(origin: origin, size: CGSize(width: max(dx, 1), height: max(dy, 1)))
+            // 箭头翼按 headLength 展开，线宽大时会超出 hit：脏区必须按翼展外扩。
+            let headHalfWidth = min(max(11, lineWidth * 4.2), hypot(dx, dy)) * 0.46 + 2
+            return AnnotationGeometry(
+                content: content,
+                hit: hit,
+                painted: hit.insetBy(dx: -headHalfWidth, dy: -headHalfWidth)
+            )
+
+        case let .pen(points), let .marker(points):
+            var content = CGRect.zero
+            var hit = CGRect.zero
+            if let first = points.first {
+                var minX = first.x, maxX = first.x, minY = first.y, maxY = first.y
+                for point in points.dropFirst() {
+                    minX = min(minX, point.x)
+                    maxX = max(maxX, point.x)
+                    minY = min(minY, point.y)
+                    maxY = max(maxY, point.y)
+                }
+                content = CGRect(x: minX, y: minY, width: max(maxX - minX, 1), height: max(maxY - minY, 1))
+                hit = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+                    .insetBy(dx: -pad, dy: -pad)
+            }
+            guard case .marker = kind else {
+                return AnnotationGeometry(content: content, hit: hit, painted: hit)
+            }
+            // 荧光笔按 max(8, lineWidth * 3.6) 画，比 hit 的外扩宽得多。
+            let half = max(8, lineWidth * 3.6) / 2 + 2
+            return AnnotationGeometry(
+                content: content,
+                hit: hit,
+                painted: hit.insetBy(dx: -half, dy: -half)
+            )
+
+        case let .text(origin, string, fontSize, wrapWidth):
+            let rect = TextMetrics.textRect(origin: origin, string: string, fontSize: fontSize, wrapWidth: wrapWidth)
+            let hit = rect.insetBy(dx: -2, dy: -2)
+            return AnnotationGeometry(content: rect, hit: hit, painted: hit)
+
+        case let .number(center, _):
+            let radius = Annotation.numberRadius(lineWidth: lineWidth)
+            let rect = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
+            return AnnotationGeometry(content: rect, hit: rect, painted: rect)
+        }
     }
 }
