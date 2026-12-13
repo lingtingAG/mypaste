@@ -63,6 +63,12 @@ public enum TextMetrics {
     public static let minFontSize: CGFloat = 10
     public static let maxFontSize: CGFloat = 120
 
+    /// 排版结果缓存。
+    /// 文本标注的 bounds / contentBounds / hitTest / clamped 每帧都会被重算，
+    /// 每次都重新走一遍 CTTypesetter（实测四行折行文本约 0.21 ms/次，10 条文本标注就是每帧数毫秒）。
+    /// 排版只依赖 (string, fontSize, wrapWidth)，是纯函数，缓存后同一帧内多次访问只排一次版。
+    private static let layoutCache = TextLayoutCache()
+
     public static func clampedFontSize(_ size: CGFloat) -> CGFloat {
         min(maxFontSize, max(minFontSize, size))
     }
@@ -72,6 +78,15 @@ public enum TextMetrics {
     }
 
     public static func textSize(_ string: String, fontSize: CGFloat, wrapWidth: CGFloat? = nil) -> CGSize {
+        layoutCache.size(
+            TextLayoutCache.Key(string: string, fontSize: fontSize, wrapWidth: wrapWidth)
+        ) {
+            textSizeUncached(string, fontSize: fontSize, wrapWidth: wrapWidth)
+        }
+    }
+
+    /// 不走缓存的排版尺寸；缓存与测试共用同一份实现。
+    static func textSizeUncached(_ string: String, fontSize: CGFloat, wrapWidth: CGFloat? = nil) -> CGSize {
         guard !string.isEmpty else { return CGSize(width: 1, height: fontSize) }
         let lines = wrappedLines(string, fontSize: fontSize, wrapWidth: wrapWidth)
         return textSize(lines: lines, fontSize: fontSize, wrapWidth: wrapWidth)
@@ -121,6 +136,15 @@ public enum TextMetrics {
 
     /// 与编辑器、命中、导出共用的折行结果：先按显式换行分段，再按 wrapWidth 做字词折行。
     public static func wrappedLines(_ string: String, fontSize: CGFloat, wrapWidth: CGFloat?) -> [String] {
+        layoutCache.lines(
+            TextLayoutCache.Key(string: string, fontSize: fontSize, wrapWidth: wrapWidth)
+        ) {
+            layoutLines(string, fontSize: fontSize, wrapWidth: wrapWidth)
+        }
+    }
+
+    /// 不走缓存的折行实现；缓存与测试共用同一份实现。
+    static func layoutLines(_ string: String, fontSize: CGFloat, wrapWidth: CGFloat?) -> [String] {
         let paragraphs = paragraphs(in: string)
         guard let wrapWidth, wrapWidth > 1 else { return paragraphs }
         let font = font(size: fontSize)
@@ -156,6 +180,52 @@ public enum TextMetrics {
             width: size.width + padding.width * 2,
             height: size.height + padding.height * 2
         )
+    }
+}
+
+/// 文本排版结果的进程内缓存。
+/// 渲染在主线程、导出在后台队列，两边都会读，所以加锁；值本身不可变。
+private final class TextLayoutCache: @unchecked Sendable {
+    struct Key: Hashable {
+        let string: String
+        let fontSize: CGFloat
+        let wrapWidth: CGFloat?
+    }
+
+    private let lock = NSLock()
+    private var linesStore: [Key: [String]] = [:]
+    private var sizeStore: [Key: CGSize] = [:]
+    /// 超过上限整体清空：标注数量有界，整清比维护 LRU 便宜，也避免无限增长。
+    private let limit = 512
+
+    func lines(_ key: Key, _ compute: () -> [String]) -> [String] {
+        lock.lock()
+        if let cached = linesStore[key] {
+            lock.unlock()
+            return cached
+        }
+        lock.unlock()
+        let value = compute()
+        lock.lock()
+        if linesStore.count >= limit { linesStore.removeAll(keepingCapacity: true) }
+        linesStore[key] = value
+        lock.unlock()
+        return value
+    }
+
+    func size(_ key: Key, _ compute: () -> CGSize) -> CGSize {
+        lock.lock()
+        if let cached = sizeStore[key] {
+            lock.unlock()
+            return cached
+        }
+        lock.unlock()
+        let value = compute()
+        lock.lock()
+        if sizeStore.count >= limit { sizeStore.removeAll(keepingCapacity: true) }
+        sizeStore[key] = value
+        lock.unlock()
+        return value
     }
 }
 
