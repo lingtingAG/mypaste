@@ -12,44 +12,52 @@ private final class PreferencesRootView: NSView {
     override var isFlipped: Bool { true }
 }
 
-/// 设置窗口的视觉规范：Claude 风格的暖米白浅色主题。
+/// 设置窗口的视觉规范：冷石浅色底 + 墨色文字 + 单一深青强调色。
 ///
-/// 固定浅色、不跟随系统深色：设置是「阅读与配置」场景，暖底 + 陶土橙强调色比系统灰更耐看；
-/// 截图覆盖层仍保持深色浮层（`UITheme`），两者职责不同，不要混用这里的色值。
+/// 方向来自应用自己的主要表面：截图覆盖层是近黑底、白色描边、精确的选区线。
+/// 设置窗口过去用暖米白 + 陶土橙，那是被模型默认偏爱的配色，与覆盖层不是同一套语言；
+/// 现在改成冷石底与墨色文字，只保留一个深青强调色用于「当前选中 / 主操作」。
+/// 固定浅色、不跟随系统深色：设置是「阅读与配置」场景。
 /// internal：`ShortcutRecorderButton` 也在设置窗口里用，必须和按钮 / 弹出框同一套色。
 enum PrefsTheme {
-    static let windowBackground = NSColor(srgbRed: 0.961, green: 0.945, blue: 0.910, alpha: 1)
-    static let sidebarBackground = NSColor(srgbRed: 0.933, green: 0.910, blue: 0.867, alpha: 1)
-    static let cardBackground = NSColor(srgbRed: 1.0, green: 0.994, blue: 0.976, alpha: 1)
-    static let cardBorder = NSColor(srgbRed: 0.886, green: 0.859, blue: 0.800, alpha: 1)
-    static let separator = NSColor(srgbRed: 0.914, green: 0.890, blue: 0.839, alpha: 1)
-    /// 控件描边：比卡片描边深一档。按钮 / 录制框 / 弹出框靠它才看得出边界，
-    /// 直接复用 cardBorder 会和卡片融成一片。
-    static let controlBorder = NSColor(srgbRed: 0.835, green: 0.800, blue: 0.733, alpha: 1)
-    /// 滚动条滑块：主题暖灰（≈ tertiaryText 半透明），不用系统冷灰
-    static let scrollerKnob = NSColor(srgbRed: 0.580, green: 0.553, blue: 0.510, alpha: 0.7)
-    static let primaryText = NSColor(srgbRed: 0.169, green: 0.165, blue: 0.153, alpha: 1)
-    static let secondaryText = NSColor(srgbRed: 0.420, green: 0.396, blue: 0.361, alpha: 1)
-    static let tertiaryText = NSColor(srgbRed: 0.580, green: 0.553, blue: 0.510, alpha: 1)
-    static let accent = NSColor(srgbRed: 0.851, green: 0.467, blue: 0.341, alpha: 1)
-    static let accentPressed = NSColor(srgbRed: 0.776, green: 0.380, blue: 0.247, alpha: 1)
-    static let switchOff = NSColor(srgbRed: 0.800, green: 0.770, blue: 0.710, alpha: 1)
-    /// 次按钮底色：比卡片底深一档的暖米色，放在卡片上才看得出是按钮
-    static let secondaryFill = NSColor(srgbRed: 0.953, green: 0.933, blue: 0.894, alpha: 1)
-    static let secondaryHoverFill = NSColor(srgbRed: 0.914, green: 0.890, blue: 0.839, alpha: 1)
-    static var accentSoft: NSColor { accent.withAlphaComponent(0.14) }
+    /// 页面底：冷石浅灰，比纯白耐看，且让浮在上面的控件有层次
+    static let windowBackground = NSColor(srgbRed: 0.961, green: 0.965, blue: 0.973, alpha: 1)
+    /// 侧边栏：比页面底深一档的冷灰，靠明度区分主次而不是靠描边
+    static let sidebarBackground = NSColor(srgbRed: 0.925, green: 0.933, blue: 0.949, alpha: 1)
+    /// 分组面板：只比页面底亮一点的面（surface tint），不画描边
+    static let cardBackground = NSColor(srgbRed: 0.992, green: 0.994, blue: 0.998, alpha: 1)
+    /// 控件描边用的发丝线（卡片本身不再描边）
+    static let cardBorder = NSColor(srgbRed: 0.894, green: 0.906, blue: 0.925, alpha: 1)
+    static let separator = NSColor(srgbRed: 0.894, green: 0.906, blue: 0.925, alpha: 1)
+    /// 控件描边：比发丝线深一档。按钮 / 录制框 / 弹出框靠它才看得出边界。
+    static let controlBorder = NSColor(srgbRed: 0.835, green: 0.851, blue: 0.878, alpha: 1)
+    /// 滚动条滑块：中性灰（≈ tertiaryText 半透明），不用系统冷灰
+    static let scrollerKnob = NSColor(srgbRed: 0.478, green: 0.510, blue: 0.561, alpha: 0.7)
+    /// 正文墨色：在页面底上对比度 ≈ 15:1
+    static let primaryText = NSColor(srgbRed: 0.078, green: 0.086, blue: 0.102, alpha: 1)
+    /// 次要文字：对比度 ≈ 6.3:1（AA）
+    static let secondaryText = NSColor(srgbRed: 0.333, green: 0.361, blue: 0.408, alpha: 1)
+    /// 三级文字（禁用态、注脚）：对比度 ≈ 4.6:1（AA）
+    static let tertiaryText = NSColor(srgbRed: 0.478, green: 0.510, blue: 0.561, alpha: 1)
+    /// 唯一强调色：深青。只用于「当前选中 / 主操作」，不用于装饰
+    static let accent = NSColor(srgbRed: 0.043, green: 0.431, blue: 0.412, alpha: 1)
+    static let accentPressed = NSColor(srgbRed: 0.035, green: 0.349, blue: 0.333, alpha: 1)
+    static let switchOff = NSColor(srgbRed: 0.788, green: 0.808, blue: 0.839, alpha: 1)
+    /// 次按钮底色：比面板底深一档的冷灰，放在面板上才看得出是按钮
+    static let secondaryFill = NSColor(srgbRed: 0.933, green: 0.941, blue: 0.957, alpha: 1)
+    static let secondaryHoverFill = NSColor(srgbRed: 0.894, green: 0.906, blue: 0.925, alpha: 1)
+    static var accentSoft: NSColor { accent.withAlphaComponent(0.12) }
     static var hoverFill: NSColor { NSColor.black.withAlphaComponent(0.045) }
 
-    static let cardCornerRadius: CGFloat = 12
-    static let controlCornerRadius: CGFloat = 8
+    static let cardCornerRadius: CGFloat = 10
+    static let controlCornerRadius: CGFloat = 7
     /// 控件统一高度：次按钮 / 录制框 / 弹出框同高，一行里并排才齐
     static let controlHeight: CGFloat = 26
 
-    /// 衬线标题：Claude 风格的页面标题用衬线体，正文仍用系统无衬线
-    static func serif(size: CGFloat, weight: NSFont.Weight = .regular) -> NSFont {
-        let base = NSFont.systemFont(ofSize: size, weight: weight)
-        guard let descriptor = base.fontDescriptor.withDesign(.serif) else { return base }
-        return NSFont(descriptor: descriptor, size: size) ?? base
+    /// 标题字体：系统无衬线。工具类界面不需要第二套展示字体，
+    /// 层级靠字重与颜色区分，不靠换字体。
+    static func display(size: CGFloat, weight: NSFont.Weight = .semibold) -> NSFont {
+        NSFont.systemFont(ofSize: size, weight: weight)
     }
 }
 
@@ -232,7 +240,8 @@ final class PrefsPopUpButton: NSPopUpButton {
     }
 }
 
-/// 分组卡片：暖白底板 + 细描边，行之间用内缩分隔线。
+/// 分组面板：只比页面底亮一点的面（surface tint），**不画描边**，行之间用内缩分隔线。
+/// 分组靠明度与留白，不靠边框盒子；控件自己保留描边，边界才分得清。
 /// 只负责画底板，行内容由调用方用 `addRow` 追加。
 private final class SettingsCardView: NSView {
     private let stack = NSStackView()
@@ -246,8 +255,7 @@ private final class SettingsCardView: NSView {
         translatesAutoresizingMaskIntoConstraints = false
         layer?.backgroundColor = PrefsTheme.cardBackground.cgColor
         layer?.cornerRadius = PrefsTheme.cardCornerRadius
-        layer?.borderWidth = 1
-        layer?.borderColor = PrefsTheme.cardBorder.cgColor
+        layer?.borderWidth = 0
         stack.orientation = .vertical
         stack.alignment = .width
         stack.spacing = 0
@@ -726,7 +734,7 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         footerBar.addSubview(footerRule)
 
         let footer = NSTextField(labelWithString: "MyPaste 常驻菜单栏；屏幕录制权限变更后需要重新启动应用。")
-        footer.font = NSFont.systemFont(ofSize: 11.5, weight: .regular)
+        footer.font = NSFont.systemFont(ofSize: 11, weight: .regular)
         footer.textColor = PrefsTheme.tertiaryText
         footer.translatesAutoresizingMaskIntoConstraints = false
         footerBar.addSubview(footer)
@@ -796,12 +804,12 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         brand.translatesAutoresizingMaskIntoConstraints = false
 
         let name = NSTextField(labelWithString: "MyPaste")
-        name.font = PrefsTheme.serif(size: 20, weight: .medium)
+        name.font = PrefsTheme.display(size: 17, weight: .semibold)
         name.textColor = PrefsTheme.primaryText
         brand.addArrangedSubview(name)
 
         let tagline = NSTextField(labelWithString: "截图 · 标注 · 贴图")
-        tagline.font = NSFont.systemFont(ofSize: 11.5, weight: .regular)
+        tagline.font = NSFont.systemFont(ofSize: 11, weight: .regular)
         tagline.textColor = PrefsTheme.secondaryText
         brand.addArrangedSubview(tagline)
         sidebar.addSubview(brand)
@@ -891,7 +899,7 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         stack.translatesAutoresizingMaskIntoConstraints = false
 
         let title = NSTextField(labelWithString: page.title)
-        title.font = PrefsTheme.serif(size: 26, weight: .medium)
+        title.font = PrefsTheme.display(size: 22, weight: .semibold)
         title.textColor = PrefsTheme.primaryText
         stack.addArrangedSubview(title)
 
@@ -938,6 +946,8 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
 
     /// 分页切换：标题与卡片依次淡入上移（错峰步进取自 `UITheme.Motion`）
     private func playPageAnimation(_ scrollView: NSScrollView) {
+        // 系统开了「减弱动态效果」：直接落终态，不做位移淡入
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
         guard let document = scrollView.documentView else { return }
         let animatable = document.subviews.flatMap { $0.subviews }
         for (index, view) in animatable.enumerated() {
@@ -954,6 +964,8 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
 
     /// 页内切换：整页一次淡入，不逐卡片错峰，避免连续切页时视觉噪声
     private func playPageFadeIn(_ scrollView: NSScrollView) {
+        // 系统开了「减弱动态效果」：直接落终态，不做淡入
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
         // 优先淡入滚动视图自身；它没有图层时退到文档视图（文档视图本来就是整页内容）
         let target: NSView
         if scrollView.layer != nil {
@@ -996,7 +1008,7 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         fullScreen.onRecord = { [weak self] shortcut in self?.setShortcut(shortcut, kind: .fullScreen) }
 
         let warning = NSTextField(labelWithString: "")
-        warning.font = NSFont.systemFont(ofSize: 11.5, weight: .regular)
+        warning.font = NSFont.systemFont(ofSize: 11, weight: .regular)
         warning.textColor = PrefsTheme.accent
         warning.lineBreakMode = .byWordWrapping
         warning.maximumNumberOfLines = 2
@@ -1037,7 +1049,7 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         autoSaveSwitch = autoSave
 
         let folder = NSTextField(labelWithString: displayPath(settings.saveDirectory))
-        folder.font = NSFont.systemFont(ofSize: 12, weight: .regular)
+        folder.font = NSFont.systemFont(ofSize: 13, weight: .regular)
         folder.textColor = PrefsTheme.secondaryText
         folder.lineBreakMode = .byTruncatingMiddle
         folder.maximumNumberOfLines = 1
@@ -1128,7 +1140,7 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         launchSwitch = launch
 
         let permissionLabel = NSTextField(labelWithString: "")
-        permissionLabel.font = NSFont.systemFont(ofSize: 12.5, weight: .medium)
+        permissionLabel.font = NSFont.systemFont(ofSize: 13, weight: .medium)
         permissionLabel.translatesAutoresizingMaskIntoConstraints = false
         self.permissionLabel = permissionLabel
         let openPermission = SettingsButton(
@@ -1153,7 +1165,7 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
 
     private func makeUsageRows() -> [NSView] {
         let intro = NSTextField(wrappingLabelWithString: "")
-        intro.font = NSFont.systemFont(ofSize: 12.5, weight: .regular)
+        intro.font = NSFont.systemFont(ofSize: 13, weight: .regular)
         intro.textColor = PrefsTheme.primaryText
         intro.translatesAutoresizingMaskIntoConstraints = false
         intro.preferredMaxLayoutWidth = Self.contentWidth - 32
@@ -1167,7 +1179,7 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         usageShortcutsLabel = shortcuts
 
         let notes = NSTextField(wrappingLabelWithString: Self.usageNotes)
-        notes.font = NSFont.systemFont(ofSize: 12, weight: .regular)
+        notes.font = NSFont.systemFont(ofSize: 13, weight: .regular)
         notes.textColor = PrefsTheme.secondaryText
         notes.translatesAutoresizingMaskIntoConstraints = false
         notes.preferredMaxLayoutWidth = Self.contentWidth - 32
@@ -1258,7 +1270,7 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         row.translatesAutoresizingMaskIntoConstraints = false
 
         let label = NSTextField(labelWithString: title)
-        label.font = NSFont.systemFont(ofSize: 13.5, weight: .regular)
+        label.font = NSFont.systemFont(ofSize: 13, weight: .regular)
         label.textColor = PrefsTheme.primaryText
         label.translatesAutoresizingMaskIntoConstraints = false
         label.setContentHuggingPriority(.defaultLow, for: .horizontal)

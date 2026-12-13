@@ -17,7 +17,7 @@ final class MotionTests: XCTestCase {
         XCTAssertEqual(UITheme.Motion.control, 0.15)
         XCTAssertEqual(UITheme.Motion.controlDismiss, 0.12)
         XCTAssertEqual(UITheme.Motion.panel, 0.18)
-        XCTAssertEqual(UITheme.Motion.page, 0.34)
+        XCTAssertEqual(UITheme.Motion.page, 0.24)
         XCTAssertEqual(UITheme.Motion.stagger, 0.035)
     }
 

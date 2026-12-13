@@ -1,6 +1,6 @@
 import AppKit
 
-/// 菜单栏图标：2×2 四块标记（上方两块为方块，下方两块带斜切的三角）。
+/// 菜单栏图标：2×2 四块标记（上方两块为竖长方块，下方两块带斜切的三角）。
 /// 单色绘制且是**模板图**：菜单栏会自动把它渲染成当前前景色（浅色栏深色、深色/高亮栏浅色）。
 ///
 /// 应用图标（`DebugSnapshots.renderAppIcon`）直接复用这里的 `draw(in:)`，
@@ -8,12 +8,14 @@ import AppKit
 enum MenuBarIcon {
     static let size = NSSize(width: 18, height: 18)
 
-    /// 四块标记在 18pt 画布里的包围盒（应用图标按它换算缩放）
-    static let markBox = CGRect(x: 2.1, y: 2.1, width: 13.8, height: 13.8)
+    /// 四块标记在 18pt 画布里的包围盒（应用图标按它换算缩放）。
+    /// 整体是竖长形：单块宽 5.6pt、高 7.0pt，高宽比 1.25，读起来像取景框的竖条而不是方块。
+    /// 菜单栏图标与 Dock / Finder 图标共用这份几何，改这里两边一起变。
+    static let markBox = CGRect(x: 2.7, y: 1.3, width: 12.6, height: 15.4)
     /// 块间间隙：18pt 下 1.4pt 才能稳定分出四块，更小会糊成一团
     private static let gap: CGFloat = 1.4
-    /// 圆角：偏大的统一圆角让四块更柔和，与暖色主题的圆润语气一致
-    private static let cornerRadius: CGFloat = 1.7
+    /// 圆角：四块标记统一的小圆角，偏锐利——截图工具的标记应当像取景框，而不是软糖
+    private static let cornerRadius: CGFloat = 1.3
 
     static func image() -> NSImage {
         let image = NSImage(size: size, flipped: true) { _ in
@@ -38,14 +40,20 @@ enum MenuBarIcon {
 
     private static func drawTiles(in context: CGContext) {
         _ = context
-        let side = (markBox.width - gap) / 2
+        let tileWidth = (markBox.width - gap) / 2
+        let tileHeight = (markBox.height - gap) / 2
 
-        // 上排：两块方块
-        let topLeft = CGRect(x: markBox.minX, y: markBox.minY, width: side, height: side)
-        let topRight = CGRect(x: markBox.minX + side + gap, y: markBox.minY, width: side, height: side)
+        // 上排：两块竖长方块
+        let topLeft = CGRect(x: markBox.minX, y: markBox.minY, width: tileWidth, height: tileHeight)
+        let topRight = CGRect(x: markBox.minX + tileWidth + gap, y: markBox.minY, width: tileWidth, height: tileHeight)
         // 下排：两块带斜切的三角，直角在各自外侧上方
-        let bottomLeft = CGRect(x: markBox.minX, y: markBox.minY + side + gap, width: side, height: side)
-        let bottomRight = CGRect(x: markBox.minX + side + gap, y: markBox.minY + side + gap, width: side, height: side)
+        let bottomLeft = CGRect(x: markBox.minX, y: markBox.minY + tileHeight + gap, width: tileWidth, height: tileHeight)
+        let bottomRight = CGRect(
+            x: markBox.minX + tileWidth + gap,
+            y: markBox.minY + tileHeight + gap,
+            width: tileWidth,
+            height: tileHeight
+        )
 
         fill(roundedPolygon([
             CGPoint(x: topLeft.minX, y: topLeft.minY),

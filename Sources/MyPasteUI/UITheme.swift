@@ -118,8 +118,8 @@ enum UITheme {
         static let controlDismiss: TimeInterval = 0.12
         /// 大面板入场
         static let panel: TimeInterval = 0.18
-        /// 设置窗口整页入场
-        static let page: TimeInterval = 0.34
+        /// 设置窗口整页入场：交互过渡统一压在 140–240ms 内，超过就会显得拖
+        static let page: TimeInterval = 0.24
         /// 分页错峰步进
         static let stagger: TimeInterval = 0.035
 

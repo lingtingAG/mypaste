@@ -363,7 +363,7 @@ public enum DebugSnapshots {
                 color: NSColor(calibratedWhite: 0.42, alpha: 1)
             )
             drawText(
-                "2×2 四块标记：上排方块、下排斜切三角，所有顶点统一小圆角",
+                "2×2 四块标记：上排竖长方块、下排斜切三角，所有顶点统一小圆角",
                 at: CGPoint(x: 318, y: 274),
                 font: NSFont.systemFont(ofSize: 11, weight: .regular),
                 color: NSColor(calibratedWhite: 0.42, alpha: 1)
@@ -450,11 +450,12 @@ public enum DebugSnapshots {
         let bodyPath = NSBezierPath(roundedRect: body, xRadius: radius, yRadius: radius)
         NSGraphicsContext.saveGraphicsState()
         bodyPath.addClip()
-        // 陶土橙渐变：与应用内主题强调色（#D97757）同源，暖色底 + 象牙白标记
+        // 深青 → 墨色渐变：与应用内主题强调色（#0B6E69）同源，冷色底 + 冷白标记，
+        // 和截图覆盖层的近黑浮层是同一套语言
         NSGradient(colors: [
-            NSColor(srgbRed: 0.906, green: 0.561, blue: 0.420, alpha: 1),
-            NSColor(srgbRed: 0.851, green: 0.467, blue: 0.341, alpha: 1),
-            NSColor(srgbRed: 0.722, green: 0.353, blue: 0.231, alpha: 1),
+            NSColor(srgbRed: 0.086, green: 0.318, blue: 0.349, alpha: 1),
+            NSColor(srgbRed: 0.055, green: 0.243, blue: 0.278, alpha: 1),
+            NSColor(srgbRed: 0.031, green: 0.145, blue: 0.180, alpha: 1),
         ])?.draw(
             from: CGPoint(x: body.minX, y: body.minY),
             to: CGPoint(x: body.maxX, y: body.maxY),
@@ -480,13 +481,13 @@ public enum DebugSnapshots {
         border.lineWidth = 2
         border.stroke()
 
-        // 四块标记：MenuBarIcon 的 18pt 画布里可见部分占 13.8pt，
-        // 换算后让标记本体约占图标方块的 57%
-        let markSide = body.width * 0.74
+        // 四块标记：MenuBarIcon 的 18pt 画布里可见部分是 12.6 × 15.4pt（竖长，高宽比 1.25），
+        // 换算后让标记高度约占图标方块的 59%、宽度约占 48%
+        let markSide = body.width * 0.69
         context.saveGState()
         context.translateBy(x: body.midX - markSide / 2, y: body.midY - markSide / 2)
         context.scaleBy(x: markSide / MenuBarIcon.size.width, y: markSide / MenuBarIcon.size.height)
-        NSColor(srgbRed: 1.0, green: 0.976, blue: 0.933, alpha: 1).setFill()
+        NSColor(srgbRed: 0.953, green: 0.973, blue: 0.988, alpha: 1).setFill()
         MenuBarIcon.draw(in: context)
         context.restoreGState()
     }

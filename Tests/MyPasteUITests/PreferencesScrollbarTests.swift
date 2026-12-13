@@ -46,7 +46,7 @@ final class PreferencesScrollbarTests: XCTestCase {
         }
     }
 
-    /// 空闲时不留滑块；滚动后出现主题暖灰滑块；停止滚动后淡出。
+    /// 空闲时不留滑块；滚动后出现主题滑块；停止滚动后淡出。
     @MainActor
     func testThemedKnobAppearsWhileScrollingAndFadesOut() throws {
         let (controller, defaults) = try makeController()
@@ -79,7 +79,9 @@ final class PreferencesScrollbarTests: XCTestCase {
         return result
     }
 
-    /// 统计滚动条所在列里既不是窗口底色、也不是页脚分隔线的像素数
+    /// 统计滚动条所在列里既不是窗口底色、也不是页脚分隔线的像素数。
+    /// 底色与分隔线都从 `PrefsTheme` 读，不写死 RGB：换主题配色时这条用例仍然测的是
+    /// 「空闲不留滑块 / 滚动出现 / 停手淡出」，而不是某个具体的颜色值。
     @MainActor
     private static func knobPixelCount(in root: NSView, scroller: NSScroller) -> Int {
         guard let representation = root.bitmapImageRepForCachingDisplay(in: root.bounds) else { return 0 }
@@ -88,6 +90,18 @@ final class PreferencesScrollbarTests: XCTestCase {
         let scale = CGFloat(representation.pixelsWide) / max(1, root.bounds.width)
         let minX = Int(frame.minX * scale)
         let maxX = min(representation.pixelsWide, Int(frame.maxX * scale))
+
+        func components(_ color: NSColor) -> (Int, Int, Int) {
+            let resolved = color.usingColorSpace(.sRGB) ?? color
+            return (
+                Int(round(resolved.redComponent * 255)),
+                Int(round(resolved.greenComponent * 255)),
+                Int(round(resolved.blueComponent * 255))
+            )
+        }
+        let background = components(PrefsTheme.windowBackground)
+        let rule = components(PrefsTheme.separator)
+
         var count = 0
         for y in 0..<representation.pixelsHigh {
             for x in minX..<maxX {
@@ -95,8 +109,13 @@ final class PreferencesScrollbarTests: XCTestCase {
                 let red = Int(round(color.redComponent * 255))
                 let green = Int(round(color.greenComponent * 255))
                 let blue = Int(round(color.blueComponent * 255))
-                let isWindowBackground = abs(red - 243) <= 8 && abs(green - 239) <= 8 && abs(blue - 230) <= 8
-                let isFooterRule = red == 234 && green == 229 && blue == 218
+                let isWindowBackground = abs(red - background.0) <= 8
+                    && abs(green - background.1) <= 8
+                    && abs(blue - background.2) <= 8
+                // 发丝线会落在非整数像素上被抗锯齿，颜色是分隔线与底色的混合：按容差排除
+                let isFooterRule = abs(red - rule.0) <= 6
+                    && abs(green - rule.1) <= 6
+                    && abs(blue - rule.2) <= 6
                 if !isWindowBackground, !isFooterRule { count += 1 }
             }
         }
