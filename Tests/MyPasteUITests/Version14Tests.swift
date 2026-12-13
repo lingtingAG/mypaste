@@ -338,21 +338,21 @@ final class Version14Tests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
     }
 
-    func testStaleAnnotatedCopyDoesNotOverwriteNewerCopy() throws {
-        drag(from: CGPoint(x: 40, y: 40), to: CGPoint(x: 240, y: 160))
-        press("r", keyCode: 15, modifiers: .command)
-        drag(from: CGPoint(x: 60, y: 60), to: CGPoint(x: 140, y: 120))
-        XCTAssertEqual(canvas.annotations.count, 1)
-
-        let generation = ExportGeneration()
+    /// 过时的标注合成（后台）不得覆盖任何更新的写入：更新的复制、全屏、取色、历史与贴图。
+    /// 四个阶段共用同一个 ExportGeneration 守卫，机制相同、只是"更新的写入"不同；
+    /// 写成四个用例只是把同一段脚手架抄了四遍。
+    func testStaleAnnotatedCopyDoesNotOverwriteNewerWrites() throws {
+        // ── 阶段一：更新的会话同步复制 ──
+        try prepareAnnotatedCanvas()
+        let copyGeneration = ExportGeneration()
         var deliveredWidths: [Int] = []
         CaptureSession.testingComposeDelay = 0.25
 
-        let stale = makeSession(
+        let staleCopy = makeSession(
             onCopy: { deliveredWidths.append($0.image.width) },
-            exportGeneration: generation
+            exportGeneration: copyGeneration
         )
-        stale.canvasRequestCopy(canvas)
+        staleCopy.canvasRequestCopy(canvas)
         XCTAssertTrue(deliveredWidths.isEmpty, "标注合成应仍在后台")
 
         // 新会话立刻同步复制一块不同大小的选区
@@ -364,78 +364,74 @@ final class Version14Tests: XCTestCase {
         let expected = Geometry.pixelRect(for: newerSelection, scale: 2).integral
         let fresh = makeSession(
             onCopy: { deliveredWidths.append($0.image.width) },
-            exportGeneration: generation
+            exportGeneration: copyGeneration
         )
         fresh.canvasRequestCopy(canvas)
         XCTAssertEqual(deliveredWidths, [Int(expected.width)], "同步复制应立即写入")
-
-        let settled = expectation(description: "过时合成结束且被丢弃")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-            settled.fulfill()
-        }
-        wait(for: [settled], timeout: 2)
+        settle("过时合成结束且被丢弃")
         XCTAssertEqual(deliveredWidths, [Int(expected.width)], "过时的标注合成不能覆盖更新的复制")
-    }
 
-    func testStaleAnnotatedCopyDoesNotOverwriteNewerFullscreenOrColor() throws {
-        drag(from: CGPoint(x: 40, y: 40), to: CGPoint(x: 240, y: 160))
-        press("r", keyCode: 15, modifiers: .command)
-        drag(from: CGPoint(x: 60, y: 60), to: CGPoint(x: 140, y: 120))
-        XCTAssertEqual(canvas.annotations.count, 1)
-
-        let generation = ExportGeneration()
+        // ── 阶段二：全屏写入 ──
+        try prepareAnnotatedCanvas()
+        let boardGeneration = ExportGeneration()
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
         var delivered = 0
         CaptureSession.testingComposeDelay = 0.25
 
-        let stale = makeSession(
-            onCopy: { _ in delivered += 1 },
-            exportGeneration: generation
-        )
-        stale.canvasRequestCopy(canvas)
+        let staleFull = makeSession(onCopy: { _ in delivered += 1 }, exportGeneration: boardGeneration)
+        staleFull.canvasRequestCopy(canvas)
         XCTAssertEqual(delivered, 0)
 
         // 模拟全屏截图：推进同一代次并直接写剪贴板
-        generation.claim()
-        let full = Self.makeImage(width: 64, height: 48)
-        PasteboardWriter.writeImage(full, to: pasteboard)
+        boardGeneration.claim()
+        PasteboardWriter.writeImage(Self.makeImage(width: 64, height: 48), to: pasteboard)
         guard case let .image(copied, _)? = PasteboardReader.read(from: pasteboard) else {
             return XCTFail("剪贴板应是全屏图像")
         }
         XCTAssertEqual(copied.width, 64)
-
-        let afterFull = expectation(description: "全屏之后过时合成结束")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { afterFull.fulfill() }
-        wait(for: [afterFull], timeout: 2)
+        settle("全屏之后过时合成结束")
         XCTAssertEqual(delivered, 0, "过时合成不能在全屏复制之后交付")
         guard case let .image(stillFull, _)? = PasteboardReader.read(from: pasteboard) else {
             return XCTFail("剪贴板应是全屏图像")
         }
         XCTAssertEqual(stillFull.width, 64)
 
-        // 再开一轮：过时合成不能覆盖随后的取色写入
+        // ── 阶段三：取色写入 ──
+        try prepareAnnotatedCanvas()
         CaptureSession.testingComposeDelay = 0.25
         delivered = 0
-        canvas = SelectionCanvasView(captured: captured, mode: .edit)
-        canvas.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
-        window.contentView = canvas
-        drag(from: CGPoint(x: 40, y: 40), to: CGPoint(x: 240, y: 160))
-        press("r", keyCode: 15, modifiers: .command)
-        drag(from: CGPoint(x: 60, y: 60), to: CGPoint(x: 140, y: 120))
-        let staleColor = makeSession(onCopy: { _ in delivered += 1 }, exportGeneration: generation)
+        let staleColor = makeSession(onCopy: { _ in delivered += 1 }, exportGeneration: boardGeneration)
         staleColor.canvasRequestCopy(canvas)
         staleColor.claimClipboardWrite()
         PasteboardWriter.writeText("#AABBCC", to: pasteboard)
-        let afterColor = expectation(description: "取色之后过时合成结束")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { afterColor.fulfill() }
-        wait(for: [afterColor], timeout: 2)
+        settle("取色之后过时合成结束")
         XCTAssertEqual(delivered, 0, "过时合成不能覆盖更新的取色结果")
         if case let .text(text)? = PasteboardReader.read(from: pasteboard) {
             XCTAssertEqual(text, "#AABBCC")
         } else {
             XCTFail("剪贴板应仍是颜色文本")
         }
+
+        // ── 阶段四：历史 / 贴图写入（走应用共享的那一份代次）──
+        try prepareAnnotatedCanvas()
+        let sharedGeneration = ExportGeneration.shared
+        delivered = 0
+        CaptureSession.testingComposeDelay = 0.25
+        let stalePin = makeSession(onCopy: { _ in delivered += 1 }, exportGeneration: sharedGeneration)
+        stalePin.canvasRequestCopy(canvas)
+        XCTAssertEqual(delivered, 0)
+
+        let token = sharedGeneration.claim()
+        XCTAssertTrue(sharedGeneration.isCurrent(token))
+        PasteboardWriter.writeImage(Self.makeImage(width: 36, height: 28), to: pasteboard)
+        settle("过时合成不能覆盖历史或贴图复制")
+        XCTAssertEqual(delivered, 0, "过时的区域合成不能覆盖历史/贴图复制")
+        guard case let .image(pinned, _)? = PasteboardReader.read(from: pasteboard) else {
+            return XCTFail("剪贴板应是贴图或历史复制的图像")
+        }
+        XCTAssertEqual(pinned.width, 36)
+        XCTAssertEqual(pinned.height, 28)
     }
 
     func testActivateEnablesMouseMovedOnlyOnActiveCanvas() throws {
@@ -701,41 +697,6 @@ final class Version14Tests: XCTestCase {
         let names = Set(store.loadRecords().map(\.fileName))
         XCTAssertTrue(names.contains(goodURL.lastPathComponent))
         XCTAssertTrue(names.contains(badURL.lastPathComponent), "回写清单应保留未能恢复的记录")
-    }
-
-    func testStaleAnnotatedCopyDoesNotOverwriteNewerHistoryOrPinCopy() throws {
-        drag(from: CGPoint(x: 40, y: 40), to: CGPoint(x: 240, y: 160))
-        press("r", keyCode: 15, modifiers: .command)
-        drag(from: CGPoint(x: 60, y: 60), to: CGPoint(x: 140, y: 120))
-        XCTAssertEqual(canvas.annotations.count, 1)
-
-        let generation = ExportGeneration.shared
-        let pasteboard = NSPasteboard.withUniqueName()
-        defer { pasteboard.releaseGlobally() }
-        var delivered = 0
-        CaptureSession.testingComposeDelay = 0.25
-
-        let stale = makeSession(
-            onCopy: { _ in delivered += 1 },
-            exportGeneration: generation
-        )
-        stale.canvasRequestCopy(canvas)
-        XCTAssertEqual(delivered, 0)
-
-        let token = generation.claim()
-        let pinImage = Self.makeImage(width: 36, height: 28)
-        XCTAssertTrue(generation.isCurrent(token))
-        PasteboardWriter.writeImage(pinImage, to: pasteboard)
-
-        let settled = expectation(description: "过时合成不能覆盖历史或贴图复制")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { settled.fulfill() }
-        wait(for: [settled], timeout: 2)
-        XCTAssertEqual(delivered, 0, "过时的区域合成不能覆盖历史/贴图复制")
-        guard case let .image(copied, _)? = PasteboardReader.read(from: pasteboard) else {
-            return XCTFail("剪贴板应是贴图或历史复制的图像")
-        }
-        XCTAssertEqual(copied.width, 36)
-        XCTAssertEqual(copied.height, 28)
     }
 
     func testBackgroundPinIsDeliveredAfterNewerClipboardWrite() throws {
@@ -1151,6 +1112,24 @@ final class Version14Tests: XCTestCase {
     }
 
     // MARK: - Helpers
+
+    /// 新建一块「选区 + 一个矩形标注」的画布：过期合成的每个阶段都要从同一份初始状态起步
+    private func prepareAnnotatedCanvas() throws {
+        canvas = SelectionCanvasView(captured: captured, mode: .edit)
+        canvas.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+        window.contentView = canvas
+        drag(from: CGPoint(x: 40, y: 40), to: CGPoint(x: 240, y: 160))
+        press("r", keyCode: 15, modifiers: .command)
+        drag(from: CGPoint(x: 60, y: 60), to: CGPoint(x: 140, y: 120))
+        XCTAssertEqual(canvas.annotations.count, 1)
+    }
+
+    /// 等后台合成真的结束（用例里把合成延迟设成 0.25s）
+    private func settle(_ description: String) {
+        let settled = expectation(description: description)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { settled.fulfill() }
+        wait(for: [settled], timeout: 2)
+    }
 
     private func makeSession(
         onCopy: @escaping (CaptureResult) -> Void = { _ in },
