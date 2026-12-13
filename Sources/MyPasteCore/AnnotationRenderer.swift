@@ -470,15 +470,7 @@ public enum AnnotationRenderer {
         let smallWidth = max(1, Int(clipped.width) / blockPixels)
         let smallHeight = max(1, Int(clipped.height) / blockPixels)
         let colorSpace = source.image.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!
-        guard let smallContext = CGContext(
-            data: nil,
-            width: smallWidth,
-            height: smallHeight,
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
-            space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return nil }
+        guard let smallContext = BitmapContext.make(width: smallWidth, height: smallHeight, colorSpace: colorSpace) else { return nil }
         smallContext.interpolationQuality = .low
         smallContext.draw(crop, in: CGRect(x: 0, y: 0, width: smallWidth, height: smallHeight))
         guard let smallImage = smallContext.makeImage() else { return nil }
@@ -561,15 +553,7 @@ public enum AnnotationRenderer {
         let smallWidth = max(1, Int(clipped.width) / divisor)
         let smallHeight = max(1, Int(clipped.height) / divisor)
         let colorSpace = source.image.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!
-        guard let smallContext = CGContext(
-            data: nil,
-            width: smallWidth,
-            height: smallHeight,
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
-            space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return nil }
+        guard let smallContext = BitmapContext.make(width: smallWidth, height: smallHeight, colorSpace: colorSpace) else { return nil }
         // 降采样用 .high：块内也要平滑，否则放大后会看到马赛克硬边
         smallContext.interpolationQuality = .high
         smallContext.draw(crop, in: CGRect(x: 0, y: 0, width: smallWidth, height: smallHeight))

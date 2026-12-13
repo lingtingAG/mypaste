@@ -37,10 +37,6 @@ enum UITheme {
     static var hoverFill: NSColor { NSColor.white.withAlphaComponent(0.12) }
     /// 选中底色（当前工具、当前线宽）
     static var selectedFill: NSColor { NSColor.white.withAlphaComponent(0.24) }
-    /// 选中态的强调描边（色块外圈）
-    static var selectedStroke: NSColor { NSColor.white.withAlphaComponent(0.95) }
-    /// 不可用控件的不透明度
-    static let disabledAlpha: CGFloat = 0.35
 
     // MARK: - 文字
 
@@ -173,5 +169,19 @@ enum UITheme {
             guard let completion else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: completion)
         }
+    }
+}
+
+/// 悬停追踪区域的统一安装方式。
+/// 这段代码在 11 处视图里各写了一遍：改一处忘另一处，症状是「悬停没反应」
+/// 或「移出去还亮着」，而且没人会去查剩下那几处。
+enum HoverTracking {
+    static func install(
+        on view: NSView,
+        options: NSTrackingArea.Options = [.mouseEnteredAndExited, .activeAlways, .inVisibleRect]
+    ) -> NSTrackingArea {
+        let area = NSTrackingArea(rect: view.bounds, options: options, owner: view, userInfo: nil)
+        view.addTrackingArea(area)
+        return area
     }
 }

@@ -411,15 +411,7 @@ public final class HistoryStore: @unchecked Sendable {
         let targetWidth = max(1, Int((width * scale).rounded()))
         let targetHeight = max(1, Int((height * scale).rounded()))
         let colorSpace = image.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!
-        guard let context = CGContext(
-            data: nil,
-            width: targetWidth,
-            height: targetHeight,
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
-            space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return nil }
+        guard let context = BitmapContext.make(width: targetWidth, height: targetHeight, colorSpace: colorSpace) else { return nil }
         context.interpolationQuality = .high
         context.draw(image, in: CGRect(x: 0, y: 0, width: targetWidth, height: targetHeight))
         return context.makeImage()

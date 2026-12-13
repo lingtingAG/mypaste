@@ -49,14 +49,7 @@ final class HistoryCardView: NSView {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let trackingAreaRef { removeTrackingArea(trackingAreaRef) }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        trackingAreaRef = area
+        trackingAreaRef = HoverTracking.install(on: self)
     }
 
     override func mouseEntered(with event: NSEvent) {

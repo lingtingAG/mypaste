@@ -33,15 +33,6 @@ public struct Shortcut: Codable, Equatable, Hashable, Sendable {
         return result
     }
 
-    public var nseventModifierFlags: NSEvent.ModifierFlags {
-        var flags: NSEvent.ModifierFlags = []
-        if hasCommand { flags.insert(.command) }
-        if hasOption { flags.insert(.option) }
-        if hasShift { flags.insert(.shift) }
-        if hasControl { flags.insert(.control) }
-        return flags
-    }
-
     public static func from(event: NSEvent) -> Shortcut? {
         let keyCode = UInt32(event.keyCode)
         if invalidKeys.contains(keyCode) { return nil }

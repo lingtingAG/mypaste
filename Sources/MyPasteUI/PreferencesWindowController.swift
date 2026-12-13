@@ -26,8 +26,7 @@ enum PrefsTheme {
     static let sidebarBackground = NSColor(srgbRed: 0.925, green: 0.933, blue: 0.949, alpha: 1)
     /// 分组面板：只比页面底亮一点的面（surface tint），不画描边
     static let cardBackground = NSColor(srgbRed: 0.992, green: 0.994, blue: 0.998, alpha: 1)
-    /// 控件描边用的发丝线（卡片本身不再描边）
-    static let cardBorder = NSColor(srgbRed: 0.894, green: 0.906, blue: 0.925, alpha: 1)
+    /// 发丝分隔线（行之间、页脚）
     static let separator = NSColor(srgbRed: 0.894, green: 0.906, blue: 0.925, alpha: 1)
     /// 控件描边：比发丝线深一档。按钮 / 录制框 / 弹出框靠它才看得出边界。
     static let controlBorder = NSColor(srgbRed: 0.835, green: 0.851, blue: 0.878, alpha: 1)
@@ -112,14 +111,10 @@ final class PrefsScroller: NSScroller {
         super.updateTrackingAreas()
         if let trackingAreaRef { removeTrackingArea(trackingAreaRef) }
         // 与系统一致：指针移到滚动条区域就浮现滑块，方便直接拖动
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
+        trackingAreaRef = HoverTracking.install(
+            on: self,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect]
         )
-        addTrackingArea(area)
-        trackingAreaRef = area
     }
 
     override func mouseEntered(with event: NSEvent) { noteActivity() }
@@ -348,14 +343,7 @@ private final class SettingsNavItem: NSView {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let trackingAreaRef { removeTrackingArea(trackingAreaRef) }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        trackingAreaRef = area
+        trackingAreaRef = HoverTracking.install(on: self)
     }
 
     override func mouseEntered(with event: NSEvent) { isHovering = true }
@@ -488,14 +476,7 @@ private final class SettingsButton: NSButton {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let trackingAreaRef { removeTrackingArea(trackingAreaRef) }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        trackingAreaRef = area
+        trackingAreaRef = HoverTracking.install(on: self)
     }
 
     override func mouseEntered(with event: NSEvent) { isHovering = true }
@@ -1555,15 +1536,6 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         } else {
             hotkeyWarningLabel?.stringValue = "快捷键注册失败：\(failures.joined(separator: "、"))。可能被其他应用占用。"
         }
-    }
-
-    private func showError(_ error: Error) {
-        guard let window else { return }
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "操作失败"
-        alert.informativeText = error.localizedDescription
-        alert.beginSheetModal(for: window)
     }
 
     @objc private func saveFormatChanged(_ sender: NSPopUpButton) {

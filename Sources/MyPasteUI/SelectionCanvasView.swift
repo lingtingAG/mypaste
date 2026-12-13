@@ -177,14 +177,10 @@ public final class SelectionCanvasView: NSView, EditorToolbarDelegate {
     public override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let trackingAreaRef { removeTrackingArea(trackingAreaRef) }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-            owner: self,
-            userInfo: nil
+        trackingAreaRef = HoverTracking.install(
+            on: self,
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect]
         )
-        addTrackingArea(area)
-        trackingAreaRef = area
     }
 
     public override func resetCursorRects() {

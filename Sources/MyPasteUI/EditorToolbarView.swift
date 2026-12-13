@@ -72,10 +72,6 @@ final class ToolbarButton: NSButton {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func setSymbols(_ names: [String], selected: Bool) {
-        image = Self.symbol(names: names, pointSize: 13, weight: selected ? .semibold : .medium)
-    }
-
     static func symbol(names: [String], pointSize: CGFloat, weight: NSFont.Weight) -> NSImage? {
         let configuration = NSImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
         for name in names {
@@ -97,14 +93,7 @@ final class ToolbarButton: NSButton {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let trackingAreaRef { removeTrackingArea(trackingAreaRef) }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        trackingAreaRef = area
+        trackingAreaRef = HoverTracking.install(on: self)
     }
 
     override func mouseEntered(with event: NSEvent) { isHovering = true }
@@ -226,14 +215,7 @@ private final class ColorSwatchButton: NSButton {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let trackingAreaRef { removeTrackingArea(trackingAreaRef) }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        trackingAreaRef = area
+        trackingAreaRef = HoverTracking.install(on: self)
     }
 
     override func mouseEntered(with event: NSEvent) { isHovering = true }
@@ -285,14 +267,7 @@ private final class WidthDotButton: NSButton {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let trackingAreaRef { removeTrackingArea(trackingAreaRef) }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        trackingAreaRef = area
+        trackingAreaRef = HoverTracking.install(on: self)
     }
 
     override func mouseEntered(with event: NSEvent) { isHovering = true }
@@ -403,14 +378,7 @@ private final class FontSizeButton: NSButton {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let trackingAreaRef { removeTrackingArea(trackingAreaRef) }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        trackingAreaRef = area
+        trackingAreaRef = HoverTracking.install(on: self)
     }
 
     override func mouseEntered(with event: NSEvent) { isHovering = true }

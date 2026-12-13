@@ -338,15 +338,7 @@ extension SelectionCanvasView {
         let width = max(1, Int(((bounds.maxX - originX) * scale).rounded(.up)))
         let height = max(1, Int(((bounds.maxY - originY) * scale).rounded(.up)))
         let colorSpace = captured.image.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!
-        guard let context = CGContext(
-            data: nil,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
-            space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return nil }
+        guard let context = BitmapContext.make(width: width, height: height, colorSpace: colorSpace) else { return nil }
         context.interpolationQuality = .high
         context.translateBy(x: 0, y: CGFloat(height))
         context.scaleBy(x: 1, y: -1)
@@ -378,15 +370,7 @@ extension SelectionCanvasView {
         let width = max(1, Int(pixelSize.width))
         let height = max(1, Int(pixelSize.height))
         let colorSpace = captured.image.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!
-        guard let context = CGContext(
-            data: nil,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
-            space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return nil }
+        guard let context = BitmapContext.make(width: width, height: height, colorSpace: colorSpace) else { return nil }
         context.interpolationQuality = .high
         context.translateBy(x: 0, y: CGFloat(height))
         context.scaleBy(x: 1, y: -1)

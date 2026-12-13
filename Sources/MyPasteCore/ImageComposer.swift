@@ -2,11 +2,6 @@ import AppKit
 import CoreGraphics
 
 public enum ImageComposer {
-    public static func outputPixelSize(selectionRect: CGRect, scale: CGFloat) -> CGSize {
-        let rect = Geometry.pixelRect(for: selectionRect, scale: scale)
-        return CGSize(width: max(1, rect.width), height: max(1, rect.height))
-    }
-
     public static func compose(
         baseImage: CGImage,
         selectionRect: CGRect,
@@ -25,15 +20,7 @@ public enum ImageComposer {
         let width = Int(pixelRect.width)
         let height = Int(pixelRect.height)
         let colorSpace = baseImage.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!
-        guard let context = CGContext(
-            data: nil,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
-            space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return nil }
+        guard let context = BitmapContext.make(width: width, height: height, colorSpace: colorSpace) else { return nil }
 
         context.interpolationQuality = .high
         context.translateBy(x: 0, y: CGFloat(height))
