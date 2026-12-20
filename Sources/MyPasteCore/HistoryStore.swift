@@ -211,39 +211,45 @@ public final class HistoryStore: @unchecked Sendable {
 
     private static func diskEntries(in rootURL: URL) -> [DiskEntry] {
         let keys: [URLResourceKey] = [.creationDateKey, .contentModificationDateKey, .fileSizeKey, .isRegularFileKey]
+        let keySet = Set(keys)
         guard let urls = try? FileManager.default.contentsOfDirectory(
             at: rootURL,
             includingPropertiesForKeys: keys,
             options: [.skipsHiddenFiles]
         ) else { return [] }
 
-        return urls
-            .filter { url in
-                let name = url.lastPathComponent
-                return url.pathExtension.lowercased() == "png" && !name.hasSuffix("_thumb.png")
+        // 单次遍历建缩略图尺寸索引，避免每条记录额外发起 1~2 次 stat 系统调用
+        var fileSizesByName: [String: Int64] = [:]
+        var mainEntries: [(url: URL, values: URLResourceValues?)] = []
+        fileSizesByName.reserveCapacity(urls.count)
+        for url in urls {
+            let name = url.lastPathComponent
+            let values = try? url.resourceValues(forKeys: keySet)
+            if let size = values?.fileSize {
+                fileSizesByName[name] = Int64(size)
             }
-            .compactMap { url -> DiskEntry? in
-                let values = try? url.resourceValues(forKeys: Set(keys))
-                let created = values?.creationDate ?? values?.contentModificationDate ?? Date.distantPast
+            if url.pathExtension.lowercased() == "png", !name.hasSuffix("_thumb.png") {
+                mainEntries.append((url, values))
+            }
+        }
+
+        return mainEntries
+            .map { item -> DiskEntry in
+                let url = item.url
+                let created = item.values?.creationDate ?? item.values?.contentModificationDate ?? Date.distantPast
                 let base = url.deletingPathExtension().lastPathComponent
                 // 新缩略图是 JPEG；旧版本留下的 PNG 缩略图仍要认出来
-                let thumb = rootURL.appendingPathComponent(
-                    base + "_thumb." + Self.thumbnailFileExtension
-                )
-                let thumbValues = try? thumb.resourceValues(forKeys: [.fileSizeKey])
-                let legacyThumb = rootURL.appendingPathComponent(
-                    base + "_thumb." + Self.legacyThumbnailFileExtension
-                )
-                let legacyValues = thumbValues?.fileSize == nil
-                    ? try? legacyThumb.resourceValues(forKeys: [.fileSizeKey])
-                    : nil
-                let resolvedThumb = thumbValues?.fileSize == nil ? legacyThumb : thumb
+                let thumbName = base + "_thumb." + Self.thumbnailFileExtension
+                let legacyThumbName = base + "_thumb." + Self.legacyThumbnailFileExtension
+                let thumbSize = fileSizesByName[thumbName]
+                let resolvedName = thumbSize == nil ? legacyThumbName : thumbName
+                let resolvedSize = thumbSize ?? fileSizesByName[legacyThumbName] ?? 0
                 return DiskEntry(
                     url: url,
-                    thumbnailURL: resolvedThumb,
+                    thumbnailURL: rootURL.appendingPathComponent(resolvedName),
                     createdAt: created,
-                    fileSize: Int64(values?.fileSize ?? 0),
-                    thumbnailFileSize: Int64(thumbValues?.fileSize ?? legacyValues?.fileSize ?? 0)
+                    fileSize: Int64(item.values?.fileSize ?? 0),
+                    thumbnailFileSize: resolvedSize
                 )
             }
             .sorted { $0.createdAt > $1.createdAt }
@@ -321,11 +327,18 @@ public final class HistoryStore: @unchecked Sendable {
             return nil
         }
         let suffixes = ["_thumb." + Self.thumbnailFileExtension, "_thumb." + Self.legacyThumbnailFileExtension]
+        var mainFileNames = Set<String>()
         for url in urls {
-            guard let suffix = suffixes.first(where: { url.lastPathComponent.hasSuffix($0) }) else { continue }
-            let base = String(url.lastPathComponent.dropLast(suffix.count))
-            let mainURL = rootURL.appendingPathComponent(base + ".png")
-            guard !FileManager.default.fileExists(atPath: mainURL.path) else { continue }
+            let name = url.lastPathComponent
+            if url.pathExtension.lowercased() == "png", !name.hasSuffix("_thumb.png") {
+                mainFileNames.insert(name)
+            }
+        }
+        for url in urls {
+            let name = url.lastPathComponent
+            guard let suffix = suffixes.first(where: { name.hasSuffix($0) }) else { continue }
+            let base = String(name.dropLast(suffix.count))
+            guard !mainFileNames.contains(base + ".png") else { continue }
             do {
                 try FileManager.default.removeItem(at: url)
             } catch {

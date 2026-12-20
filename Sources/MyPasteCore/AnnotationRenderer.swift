@@ -73,7 +73,13 @@ public final class AnnotationEffectCache {
     }
 
     public func effect(for key: Key, make: () -> Effect?) -> Effect? {
-        if let hit = storage[key] { return hit }
+        if let hit = storage[key] {
+            if let index = order.firstIndex(of: key), index != order.count - 1 {
+                order.remove(at: index)
+                order.append(key)
+            }
+            return hit
+        }
         guard let effect = make() else { return nil }
         if order.count >= limit, let oldest = order.first {
             storage.removeValue(forKey: oldest)
@@ -166,20 +172,23 @@ public enum AnnotationRenderer {
         quality: Quality = .final
     ) {
         let color = annotation.color
-        context.setStrokeColor(color.nsColor.cgColor)
-        context.setFillColor(color.nsColor.cgColor)
-        context.setLineWidth(annotation.lineWidth)
-        context.setLineCap(.round)
-        context.setLineJoin(.round)
 
         switch annotation.kind {
         case let .rectangle(rect):
+            context.setStrokeColor(color.nsColor.cgColor)
+            context.setLineWidth(annotation.lineWidth)
+            context.setLineCap(.round)
+            context.setLineJoin(.round)
             // 矩形 / 椭圆只画边框：用于框选，实心会盖住被框住的内容
             let path = CGPath(roundedRect: rect, cornerWidth: 1.5, cornerHeight: 1.5, transform: nil)
             context.addPath(path)
             context.strokePath()
 
         case let .ellipse(rect):
+            context.setStrokeColor(color.nsColor.cgColor)
+            context.setLineWidth(annotation.lineWidth)
+            context.setLineCap(.round)
+            context.setLineJoin(.round)
             context.strokeEllipse(in: rect)
 
         case let .arrow(from, to):
@@ -199,9 +208,9 @@ public enum AnnotationRenderer {
         case let .text(origin, string, fontSize, wrapWidth):
             drawText(string, origin: origin, fontSize: fontSize, color: color, wrapWidth: wrapWidth, in: context)
 
-        case let .mosaic(rect):
+        case let .mosaic(points):
             drawMosaic(
-                rect,
+                points,
                 lineWidth: annotation.lineWidth,
                 source: source,
                 effectCache: effectCache,
@@ -236,6 +245,25 @@ public enum AnnotationRenderer {
 
     // MARK: - Primitives
 
+    private static func makeSmoothStrokePath(_ points: [CGPoint]) -> CGMutablePath? {
+        guard let first = points.first else { return nil }
+        let path = CGMutablePath()
+        path.move(to: first)
+        if points.count == 2 {
+            path.addLine(to: points[1])
+        } else if points.count > 2 {
+            for index in 1..<(points.count - 1) {
+                let mid = CGPoint(
+                    x: (points[index].x + points[index + 1].x) / 2,
+                    y: (points[index].y + points[index + 1].y) / 2
+                )
+                path.addQuadCurve(to: mid, control: points[index])
+            }
+            path.addQuadCurve(to: points[points.count - 1], control: points[points.count - 2])
+        }
+        return path
+    }
+
     private static func drawSmoothStroke(_ points: [CGPoint], lineWidth: CGFloat, color: RGBAColor, in context: CGContext) {
         guard let first = points.first else { return }
         context.setStrokeColor(color.nsColor.cgColor)
@@ -250,20 +278,7 @@ public enum AnnotationRenderer {
             return
         }
 
-        let path = CGMutablePath()
-        path.move(to: first)
-        if points.count == 2 {
-            path.addLine(to: points[1])
-        } else {
-            for index in 1..<(points.count - 1) {
-                let mid = CGPoint(
-                    x: (points[index].x + points[index + 1].x) / 2,
-                    y: (points[index].y + points[index + 1].y) / 2
-                )
-                path.addQuadCurve(to: mid, control: points[index])
-            }
-            path.addQuadCurve(to: points[points.count - 1], control: points[points.count - 2])
-        }
+        guard let path = makeSmoothStrokePath(points) else { return }
         context.addPath(path)
         context.strokePath()
     }
@@ -421,14 +436,38 @@ public enum AnnotationRenderer {
     // MARK: - Effects
 
     private static func drawMosaic(
-        _ rect: CGRect,
+        _ points: [CGPoint],
         lineWidth: CGFloat,
         source: RenderSource?,
         effectCache: AnnotationEffectCache?,
         quality: Quality = .final,
         in context: CGContext
     ) {
-        guard let source, rect.width >= 1, rect.height >= 1 else { return }
+        guard let source, let first = points.first else { return }
+        let brushWidth = Annotation.mosaicBrushWidth(lineWidth: lineWidth)
+        let radius = brushWidth / 2
+        var minX = first.x, maxX = first.x, minY = first.y, maxY = first.y
+        for point in points.dropFirst() {
+            minX = min(minX, point.x)
+            maxX = max(maxX, point.x)
+            minY = min(minY, point.y)
+            maxY = max(maxY, point.y)
+        }
+        let scale = source.pixelsPerPoint
+        let blockPixels = max(3, Int((max(4, lineWidth * 1.2) * scale).rounded()))
+        let blockPoints = CGFloat(blockPixels) / scale
+        // 按马赛克块尺寸对齐采样框边界，避免涂抹拖动时包围盒扩展导致网格抖动
+        let snappedMinX = floor((minX - radius - 1) / blockPoints) * blockPoints
+        let snappedMinY = floor((minY - radius - 1) / blockPoints) * blockPoints
+        let snappedMaxX = ceil((maxX + radius + 1) / blockPoints) * blockPoints
+        let snappedMaxY = ceil((maxY + radius + 1) / blockPoints) * blockPoints
+        let rect = CGRect(
+            x: snappedMinX,
+            y: snappedMinY,
+            width: snappedMaxX - snappedMinX,
+            height: snappedMaxY - snappedMinY
+        )
+        guard rect.width >= 1, rect.height >= 1 else { return }
         let make = { makeMosaicEffect(rect, lineWidth: lineWidth, source: source) }
         let effect: AnnotationEffectCache.Effect?
         if let effectCache {
@@ -446,8 +485,24 @@ public enum AnnotationRenderer {
             effect = make()
         }
         guard let effect else { return }
+        let clipPath: CGPath?
+        if points.count == 1 {
+            clipPath = CGPath(
+                ellipseIn: CGRect(x: first.x - radius, y: first.y - radius, width: brushWidth, height: brushWidth),
+                transform: nil
+            )
+        } else {
+            clipPath = makeSmoothStrokePath(points)?.copy(
+                strokingWithWidth: brushWidth,
+                lineCap: .round,
+                lineJoin: .round,
+                miterLimit: 10
+            )
+        }
+        guard let clipPath else { return }
         context.saveGState()
-        context.clip(to: rect)
+        context.addPath(clipPath)
+        context.clip()
         context.interpolationQuality = .none
         drawImageTopLeft(effect.image, in: effect.localRect, in: context)
         context.restoreGState()

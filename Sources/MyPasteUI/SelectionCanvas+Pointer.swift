@@ -23,11 +23,11 @@ extension SelectionCanvasView {
         guard mode == .edit, selection == nil, case .none = dragState else { return }
         let detected = windowDetector.window(at: point, on: captured.screen)
         if detected?.windowID != hoveredWindow?.windowID || detected?.localRect != hoveredWindow?.localRect {
-            let old = hoveredWindow?.localRect
+            let old = hoveredWindow.map { conservativeWindowHighlightRect($0) }
             hoveredWindow = detected
-            // 高亮只落在旧 / 新窗口矩形内（含 2pt 描边与标题胶囊），标脏这两块即可，
-            // 不必为每次换窗口整屏重绘
-            invalidateRects([old, detected?.localRect].compactMap { $0.map { $0.insetBy(dx: -4, dy: -4) } })
+            let new = detected.map { conservativeWindowHighlightRect($0) }
+            // 高亮（含 2pt 描边与可能伸出窄窗的标题胶囊）与绘制共用同一套几何
+            invalidateRects([old, new].compactMap { $0 }.filter { !$0.isNull })
         }
     }
 

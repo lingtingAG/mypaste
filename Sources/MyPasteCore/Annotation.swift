@@ -39,7 +39,7 @@ public enum AnnotationKind: Equatable, Sendable {
     case pen(points: [CGPoint])
     case marker(points: [CGPoint])
     case text(origin: CGPoint, string: String, fontSize: CGFloat, wrapWidth: CGFloat?)
-    case mosaic(CGRect)
+    case mosaic(points: [CGPoint])
     case blur(CGRect)
     case number(center: CGPoint, value: Int)
 
@@ -264,7 +264,7 @@ public struct Annotation: Identifiable, Equatable, Sendable {
 
     public func hitTest(_ point: CGPoint, tolerance: CGFloat = 6) -> Bool {
         switch kind {
-        case let .rectangle(rect), let .ellipse(rect), let .mosaic(rect), let .blur(rect):
+        case let .rectangle(rect), let .ellipse(rect), let .blur(rect):
             return rect.insetBy(dx: -tolerance, dy: -tolerance).contains(point)
         case let .arrow(from, to):
             return Geometry.distance(from: point, toSegment: from, to) <= max(6, lineWidth + tolerance)
@@ -272,6 +272,8 @@ public struct Annotation: Identifiable, Equatable, Sendable {
             return Geometry.distance(from: point, toPolyline: points) <= max(6, lineWidth / 2 + tolerance)
         case let .marker(points):
             return Geometry.distance(from: point, toPolyline: points) <= max(8, lineWidth * 2 + tolerance)
+        case let .mosaic(points):
+            return Geometry.distance(from: point, toPolyline: points) <= max(8, Annotation.mosaicBrushWidth(lineWidth: lineWidth) / 2 + tolerance)
         case let .text(origin, string, fontSize, wrapWidth):
             return TextMetrics.textRect(origin: origin, string: string, fontSize: fontSize, wrapWidth: wrapWidth)
                 .insetBy(dx: -tolerance, dy: -tolerance)
@@ -298,6 +300,10 @@ public struct Annotation: Identifiable, Equatable, Sendable {
 
     public static func numberRadius(lineWidth: CGFloat) -> CGFloat {
         max(11, 7 + lineWidth * 2.1)
+    }
+
+    public static func mosaicBrushWidth(lineWidth: CGFloat) -> CGFloat {
+        max(14, lineWidth * 4.5)
     }
 
     /// 不含线宽外扩的几何包围盒，用于选中后的移动 / 缩放。
@@ -387,8 +393,8 @@ public struct Annotation: Identifiable, Equatable, Sendable {
             copy.kind = .rectangle(Self.mapRect(rect, transform))
         case let .ellipse(rect):
             copy.kind = .ellipse(Self.mapRect(rect, transform))
-        case let .mosaic(rect):
-            copy.kind = .mosaic(Self.mapRect(rect, transform))
+        case let .mosaic(points):
+            copy.kind = .mosaic(points: points.map(transform))
         case let .blur(rect):
             copy.kind = .blur(Self.mapRect(rect, transform))
         case let .arrow(from, to):
@@ -428,7 +434,7 @@ extension Annotation {
     public static func geometry(for kind: AnnotationKind, lineWidth: CGFloat) -> AnnotationGeometry {
         let pad = lineWidth + 4
         switch kind {
-        case let .rectangle(rect), let .ellipse(rect), let .mosaic(rect), let .blur(rect):
+        case let .rectangle(rect), let .ellipse(rect), let .blur(rect):
             let hit = rect.insetBy(dx: -pad, dy: -pad)
             return AnnotationGeometry(content: rect, hit: hit, painted: hit)
 
@@ -448,7 +454,7 @@ extension Annotation {
                 painted: hit.insetBy(dx: -headHalfWidth, dy: -headHalfWidth)
             )
 
-        case let .pen(points), let .marker(points):
+        case let .pen(points), let .marker(points), let .mosaic(points):
             var content = CGRect.zero
             var hit = CGRect.zero
             if let first = points.first {
@@ -463,16 +469,26 @@ extension Annotation {
                 hit = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
                     .insetBy(dx: -pad, dy: -pad)
             }
-            guard case .marker = kind else {
+            switch kind {
+            case .marker:
+                // 荧光笔按 max(8, lineWidth * 3.6) 画，比 hit 的外扩宽得多。
+                let half = max(8, lineWidth * 3.6) / 2 + 2
+                return AnnotationGeometry(
+                    content: content,
+                    hit: hit,
+                    painted: hit.insetBy(dx: -half, dy: -half)
+                )
+            case .mosaic:
+                let half = Annotation.mosaicBrushWidth(lineWidth: lineWidth) / 2 + 2
+                let expanded = hit.insetBy(dx: -half, dy: -half)
+                return AnnotationGeometry(
+                    content: content,
+                    hit: expanded,
+                    painted: expanded
+                )
+            default:
                 return AnnotationGeometry(content: content, hit: hit, painted: hit)
             }
-            // 荧光笔按 max(8, lineWidth * 3.6) 画，比 hit 的外扩宽得多。
-            let half = max(8, lineWidth * 3.6) / 2 + 2
-            return AnnotationGeometry(
-                content: content,
-                hit: hit,
-                painted: hit.insetBy(dx: -half, dy: -half)
-            )
 
         case let .text(origin, string, fontSize, wrapWidth):
             let rect = TextMetrics.textRect(origin: origin, string: string, fontSize: fontSize, wrapWidth: wrapWidth)

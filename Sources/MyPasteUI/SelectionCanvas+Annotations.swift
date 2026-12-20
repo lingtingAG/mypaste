@@ -35,11 +35,9 @@ extension SelectionCanvasView {
             kind = .pen(points: [localStart])
         case .marker:
             kind = .marker(points: [localStart])
-        case .mosaic:
-            kind = .mosaic(Geometry.normalizedRect(from: localStart, to: localEnd))
         case .blur:
             kind = .blur(Geometry.normalizedRect(from: localStart, to: localEnd))
-        case .text, .number, .eraser, .move:
+        case .text, .number, .eraser, .move, .mosaic:
             return nil
         }
         return Annotation(
@@ -59,7 +57,7 @@ extension SelectionCanvasView {
         var localEnd = clampLocalPoint(localPoint(point), in: selection)
 
         switch tool {
-        case .rectangle, .ellipse, .mosaic, .blur:
+        case .rectangle, .ellipse, .blur:
             if shift {
                 localEnd = Geometry.constrainedEnd(from: localStart, to: localEnd, square: true, angleSnap: false)
             }
@@ -67,7 +65,6 @@ extension SelectionCanvasView {
             switch tool {
             case .rectangle: annotation.kind = .rectangle(rect)
             case .ellipse: annotation.kind = .ellipse(rect)
-            case .mosaic: annotation.kind = .mosaic(rect)
             case .blur: annotation.kind = .blur(rect)
             default: break
             }
@@ -115,13 +112,25 @@ extension SelectionCanvasView {
         pushUndoSnapshot()
         annotations.append(annotation)
         selectedAnnotationID = annotation.id
+        switch annotation.kind {
+        case .rectangle, .ellipse:
+            tool = .move
+        default:
+            break
+        }
         updateToolbarState()
+        updateCursor(at: pointerLocation())
         needsDisplay = true
     }
 
     func makeStrokeAnnotation() -> Annotation? {
         guard let points = strokePoints, !points.isEmpty else { return nil }
-        let kind: AnnotationKind = strokeTool == .marker ? .marker(points: points) : .pen(points: points)
+        let kind: AnnotationKind
+        switch strokeTool {
+        case .marker: kind = .marker(points: points)
+        case .mosaic: kind = .mosaic(points: points)
+        default: kind = .pen(points: points)
+        }
         return Annotation(
             kind: kind,
             color: currentColor,
@@ -136,11 +145,11 @@ extension SelectionCanvasView {
 
     func isAnnotationValid(_ annotation: Annotation) -> Bool {
         switch annotation.kind {
-        case let .rectangle(rect), let .ellipse(rect), let .mosaic(rect), let .blur(rect):
+        case let .rectangle(rect), let .ellipse(rect), let .blur(rect):
             return rect.width >= 3 && rect.height >= 3
         case let .arrow(from, to):
             return hypot(to.x - from.x, to.y - from.y) >= 4
-        case let .pen(points), let .marker(points):
+        case let .pen(points), let .marker(points), let .mosaic(points):
             return !points.isEmpty
         case let .text(_, string, _, _):
             return !string.isEmpty

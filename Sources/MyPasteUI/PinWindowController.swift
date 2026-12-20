@@ -40,6 +40,8 @@ final class PinContentView: NSView {
     fileprivate var isInteractivelyResizing = false
     private var highQualityRedraw: DispatchWorkItem?
     private(set) var alwaysOnTop = true
+    /// 动画过渡期间记录目标不透明度，避免持久化写入过渡中间值
+    private(set) var targetAlpha: CGFloat?
     /// 隐藏贴图的可见反馈：默认走应用级提示条，测试可替换
     var hideFeedback: ((String, String) -> Void)?
 
@@ -187,10 +189,6 @@ final class PinContentView: NSView {
         }
     }
 
-    fileprivate func releaseDisplayPixels() {
-        backing.releaseDisplay()
-    }
-
     fileprivate func cancelPendingDisplayWork() {
         highQualityRedraw?.cancel()
         highQualityRedraw = nil
@@ -284,8 +282,10 @@ final class PinContentView: NSView {
         if event.modifierFlags.contains(.option) {
             let step = event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 0.01 : 0.05)
             let newAlpha = min(1, max(0.15, window.alphaValue + step))
+            targetAlpha = newAlpha
             window.alphaValue = newAlpha
             flash("不透明度 \(Int((newAlpha * 100).rounded()))%")
+            if let controller { controller.onGeometryChanged?(controller) }
             return
         }
 
@@ -602,6 +602,7 @@ final class PinContentView: NSView {
     /// 右键菜单设置不透明度：离散跳变走一段过渡（internal 便于回归测试断言终态）
     @objc func setOpacity(_ sender: NSMenuItem) {
         let target = CGFloat(sender.tag) / 100
+        targetAlpha = target
         if let window {
             // 窗口级透明度过渡用 animator：NSWindow.alphaValue 与 layer.opacity 是两套
             NSAnimationContext.runAnimationGroup { context in
@@ -671,6 +672,7 @@ public final class PinWindowController: NSWindowController, NSWindowDelegate {
     /// 贴图文件的最终落点：清单先写，文件内容随后落盘
     var plannedFileURL: URL? { content.backing.plannedFileURL }
     var isAlwaysOnTop: Bool { content.alwaysOnTop }
+    var persistedAlpha: CGFloat { content.targetAlpha ?? window?.alphaValue ?? 1 }
     /// 调试 / 测试用：连续缩放期间不做高质量整图重绘
     var isInteractivelyResizing: Bool { content.isInteractivelyResizing }
     /// 测试用：贴图内容视图（出现动效作用在它的图层上）
@@ -838,7 +840,6 @@ public final class PinWindowController: NSWindowController, NSWindowDelegate {
 
     public func orderOut() {
         content.cancelPendingDisplayWork()
-        content.releaseDisplayPixels()
         window?.orderOut(nil)
         onGeometryChanged?(self)
     }

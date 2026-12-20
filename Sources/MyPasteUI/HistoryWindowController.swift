@@ -180,9 +180,11 @@ final class HistoryGridView: NSView {
         rebuilt.reserveCapacity(entries.count)
         for (index, entry) in entries.enumerated() {
             if let reused = existingByID.removeValue(forKey: entry.id) {
-                // 复用的卡片：序号可能变了（前面的记录被删），更新即可
+                // 复用的卡片：序号可能变了（前面的记录被删），更新即可；缩略图未变化时不触发重绘
                 reused.index = index
-                reused.thumbnail = reused.thumbnail ?? thumbnailProvider(entry)
+                if reused.thumbnail == nil, let thumbnail = thumbnailProvider(entry) {
+                    reused.thumbnail = thumbnail
+                }
                 rebuilt.append(reused)
             } else {
                 let card = HistoryCardView(entry: entry, index: index, thumbnail: thumbnailProvider(entry))
@@ -386,7 +388,7 @@ public final class HistoryWindowController: NSObject, NSWindowDelegate {
         gridView = grid
         scroll.documentView = grid
 
-        let empty = NSTextField(labelWithString: "还没有截图历史\n按 F1 截图，结果会自动保存在这里")
+        let empty = NSTextField(labelWithString: Self.emptyStateMessage())
         empty.font = NSFont.systemFont(ofSize: 13, weight: .regular)
         empty.textColor = .tertiaryLabelColor
         empty.alignment = .center
@@ -470,42 +472,57 @@ public final class HistoryWindowController: NSObject, NSWindowDelegate {
             self?.cachedThumbnail(for: entry)
         }
         gridView?.setSelectedIndex(selectedIndex)
+        emptyLabel?.stringValue = Self.emptyStateMessage()
         emptyLabel?.isHidden = !entries.isEmpty
         countLabel?.stringValue = entries.isEmpty ? "" : "共 \(entries.count) 张 · 上限 \(AppSettings.shared.historyLimit) 张"
         refreshButtons()
         layoutSubtreeAndGrid(force: true)
+        var cardIndexByID: [String: Int] = [:]
+        cardIndexByID.reserveCapacity(entries.count)
+        for (index, entry) in entries.enumerated() {
+            cardIndexByID[entry.id] = index
+        }
         if loadThumbnailsSynchronously {
             for entry in entries where thumbnails[entry.id] == nil {
                 if let image = Self.loadThumbnailImage(entry) {
                     storeThumbnail(image, for: entry.id)
-                    if let index = entries.firstIndex(where: { $0.id == entry.id }),
+                    if let index = cardIndexByID[entry.id],
                        let cards = gridView?.cards, cards.indices.contains(index) {
                         cards[index].thumbnail = image
                     }
                 }
             }
         } else {
-            loadMissingThumbnailsAsync()
+            loadMissingThumbnailsAsync(cardIndexByID: cardIndexByID)
         }
     }
+
+    private static func emptyStateMessage() -> String {
+        "还没有截图历史\n按 \(AppSettings.shared.captureShortcut.displayString) 截图，结果会自动保存在这里"
+    }
+
     private func cachedThumbnail(for entry: HistoryEntry) -> NSImage? {
         guard let image = thumbnails[entry.id] else { return nil }
-        thumbnailOrder.removeAll { $0 == entry.id }
-        thumbnailOrder.append(entry.id)
+        if thumbnailOrder.last != entry.id {
+            thumbnailOrder.removeAll { $0 == entry.id }
+            thumbnailOrder.append(entry.id)
+        }
         return image
     }
 
     private func storeThumbnail(_ image: NSImage, for id: String) {
         thumbnails[id] = image
-        thumbnailOrder.removeAll { $0 == id }
-        thumbnailOrder.append(id)
+        if thumbnailOrder.last != id {
+            thumbnailOrder.removeAll { $0 == id }
+            thumbnailOrder.append(id)
+        }
         while thumbnailOrder.count > thumbnailCacheLimit, let oldest = thumbnailOrder.first {
             thumbnailOrder.removeFirst()
             thumbnails.removeValue(forKey: oldest)
         }
     }
 
-    private func loadMissingThumbnailsAsync() {
+    private func loadMissingThumbnailsAsync(cardIndexByID: [String: Int]) {
         let generation = thumbnailLoadGeneration
         let pending = entries.filter { thumbnails[$0.id] == nil }
         guard !pending.isEmpty else { return }
@@ -515,7 +532,7 @@ public final class HistoryWindowController: NSObject, NSWindowDelegate {
                 DispatchQueue.main.async {
                     guard let self, self.thumbnailLoadGeneration == generation else { return }
                     self.storeThumbnail(image, for: entry.id)
-                    if let index = self.entries.firstIndex(where: { $0.id == entry.id }),
+                    if let index = cardIndexByID[entry.id],
                        let cards = self.gridView?.cards, cards.indices.contains(index) {
                         cards[index].thumbnail = image
                     }
@@ -525,19 +542,21 @@ public final class HistoryWindowController: NSObject, NSWindowDelegate {
     }
 
     private nonisolated static func loadThumbnailImage(_ entry: HistoryEntry) -> NSImage? {
-        if FileManager.default.fileExists(atPath: entry.thumbnailURL.path),
-           let image = NSImage(contentsOf: entry.thumbnailURL) {
-            return image
+        let candidates = [entry.thumbnailURL, entry.url]
+        for url in candidates {
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { continue }
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceThumbnailMaxPixelSize: Int(HistoryStore.thumbnailMaxPixel),
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                // 在后台立即完成解码，避免把 JPEG/PNG 解码推迟到主线程首次 draw
+                kCGImageSourceShouldCacheImmediately: true,
+            ]
+            if let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+                return NSImage(cgImage: cgImage, size: CGSize(width: cgImage.width, height: cgImage.height))
+            }
         }
-        // 缩略图缺失时用 ImageIO 降采样原图，避免把全分辨率图载入内存缓存
-        guard let source = CGImageSourceCreateWithURL(entry.url as CFURL, nil) else { return nil }
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceThumbnailMaxPixelSize: Int(HistoryStore.thumbnailMaxPixel),
-            kCGImageSourceCreateThumbnailWithTransform: true,
-        ]
-        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
-        return NSImage(cgImage: cgImage, size: CGSize(width: cgImage.width, height: cgImage.height))
+        return nil
     }
 
     private func select(index: Int) {

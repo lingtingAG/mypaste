@@ -150,6 +150,8 @@ final class PinImageBacking {
         let request = displayRequestID
         if let displayImage, displayImage.width == width, displayImage.height == height {
             pendingResizeSize = nil
+            // 作废在途请求并命中已有显示位图时，也要交付先前去重登记的 completion
+            flushPendingResizeCompletions()
             completion?()
             return
         }
@@ -363,6 +365,7 @@ final class PinImageBacking {
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+            kCGImageSourceShouldCacheImmediately: true,
         ]
         return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }

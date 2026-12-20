@@ -1,5 +1,6 @@
 AGENTS.md
 .build/
+.cursor
 build/
 .DS_Store
 .vscode/

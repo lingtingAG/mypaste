@@ -215,8 +215,37 @@ final class PinWindowTests: XCTestCase {
         item.tag = 60
         controller.contentView.setOpacity(item)
 
+        XCTAssertEqual(controller.persistedAlpha, 0.6, accuracy: 0.001, "持久化目标值应在动画开始时就等于目标透明度")
         waitUntil(2) { abs(window.alphaValue - 0.6) < 0.001 }
         XCTAssertEqual(window.alphaValue, 0.6, accuracy: 0.001, "过渡结束后的透明度应等于目标值")
+    }
+
+    /// 磁盘贴图在缩放解码在途时切回当前已显示尺寸，应交付被作废请求的去重 completion
+    func testFileBackedRevertToDisplayedSizeFlushesCancelledDedupCompletion() throws {
+        defer { PinImageBacking.testingDecodeDelay = 0 }
+        let image = Self.makeImage(width: 240, height: 120)
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mypaste-pin-revert-\(UUID().uuidString).png")
+        try ImageExporter.write(image, to: url, jpegQuality: 1)
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let backing = PinImageBacking(
+            fileURL: url,
+            pixelSize: CGSize(width: 240, height: 120),
+            pointSize: CGSize(width: 240, height: 120),
+            backingScale: 1
+        )
+        waitUntil(5) { backing.currentDisplayImage != nil }
+
+        PinImageBacking.testingDecodeDelay = 0.25
+        var dedupDone = false
+        backing.rebuildDisplay(pointSize: CGSize(width: 120, height: 60), backingScale: 1)
+        backing.rebuildDisplay(pointSize: CGSize(width: 120, height: 60), backingScale: 1) {
+            dedupDone = true
+        }
+        XCTAssertFalse(dedupDone)
+        backing.rebuildDisplay(pointSize: CGSize(width: 240, height: 120), backingScale: 1)
+        XCTAssertTrue(dedupDone, "切回已显示尺寸作废在途请求时，必须交付先前去重登记的 completion")
     }
 
     // MARK: - 回归：连续缩放不重建整图

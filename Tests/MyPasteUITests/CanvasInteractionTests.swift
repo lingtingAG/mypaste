@@ -932,7 +932,7 @@ final class CanvasInteractionTests: XCTestCase {
         window.contentView = canvas
 
         // 马赛克不要铺满选区：点空白处移动选区，点标注则移动标注本身
-        let mosaic = Annotation(kind: .mosaic(CGRect(x: 0, y: 0, width: 80, height: 80)), color: .red, lineWidth: 4)
+        let mosaic = Annotation(kind: .mosaic(points: [CGPoint(x: 20, y: 40), CGPoint(x: 60, y: 40)]), color: .red, lineWidth: 4)
         let redSelection = CGRect(x: 100, y: 100, width: 200, height: 200)
         canvas.configureForSnapshot(
             selection: redSelection,
@@ -1100,13 +1100,13 @@ final class CanvasInteractionTests: XCTestCase {
 
     func testStyleChangeInDrawingToolDoesNotModifyLastStroke() {
         drag(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 500, y: 400))
-        press("r", keyCode: 15, modifiers: .command)
+        press("j", keyCode: 38, modifiers: .command)
         drag(from: CGPoint(x: 150, y: 150), to: CGPoint(x: 300, y: 250))
         XCTAssertEqual(canvas.annotations.count, 1)
         let originalColor = canvas.annotations[0].color
         let originalWidth = canvas.annotations[0].lineWidth
 
-        // 仍在矩形工具里改样式：作用于下一笔，不能回改刚画完的形状
+        // 仍在箭头绘制工具里改样式：作用于下一笔，不能回改刚画完的形状
         canvas.toolbar(EditorToolbarView(), perform: .selectColor(.blue))
         canvas.toolbar(EditorToolbarView(), perform: .selectLineWidth(8))
         XCTAssertEqual(canvas.annotations[0].color, originalColor, "绘制工具下改颜色不应回改上一笔")
@@ -1116,6 +1116,44 @@ final class CanvasInteractionTests: XCTestCase {
         press("g", keyCode: 5, modifiers: .command)
         canvas.toolbar(EditorToolbarView(), perform: .selectColor(.blue))
         XCTAssertEqual(canvas.annotations[0].color, .blue, "移动工具下改颜色应作用于选中标注")
+    }
+
+    func testDrawingRectangleOrEllipseSwitchesToMoveAndAllowsRestyling() {
+        drag(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 500, y: 400))
+        press("r", keyCode: 15, modifiers: .command)
+        drag(from: CGPoint(x: 150, y: 150), to: CGPoint(x: 300, y: 250))
+        XCTAssertEqual(canvas.tool, .move, "画完矩形后应自动切回移动工具")
+        XCTAssertEqual(canvas.selectedAnnotationID, canvas.annotations[0].id)
+        canvas.toolbar(EditorToolbarView(), perform: .selectColor(.green))
+        canvas.toolbar(EditorToolbarView(), perform: .selectLineWidth(8))
+        XCTAssertEqual(canvas.annotations[0].color, .green)
+        XCTAssertEqual(canvas.annotations[0].lineWidth, 8, accuracy: 0.01)
+
+        press("e", keyCode: 14, modifiers: .command)
+        drag(from: CGPoint(x: 160, y: 160), to: CGPoint(x: 280, y: 240))
+        XCTAssertEqual(canvas.tool, .move, "画完椭圆后应自动切回移动工具")
+        XCTAssertEqual(canvas.selectedAnnotationID, canvas.annotations[1].id)
+        canvas.toolbar(EditorToolbarView(), perform: .selectColor(.orange))
+        canvas.toolbar(EditorToolbarView(), perform: .selectLineWidth(6))
+        XCTAssertEqual(canvas.annotations[1].color, .orange)
+        XCTAssertEqual(canvas.annotations[1].lineWidth, 6, accuracy: 0.01)
+    }
+
+    func testMosaicBrushCollectsPoints() {
+        drag(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 500, y: 400))
+        press("d", keyCode: 2, modifiers: .command)
+        sendMouse(.leftMouseDown, at: CGPoint(x: 150, y: 150), clickCount: 1)
+        sendMouse(.leftMouseDragged, at: CGPoint(x: 200, y: 180), clickCount: 1)
+        sendMouse(.leftMouseDragged, at: CGPoint(x: 260, y: 200), clickCount: 1)
+        XCTAssertEqual(canvas.annotations.count, 0, "涂抹中不应提前提交马赛克标注")
+        XCTAssertGreaterThanOrEqual(canvas.inProgressStrokePointCount, 3)
+        sendMouse(.leftMouseUp, at: CGPoint(x: 260, y: 200), clickCount: 1)
+        XCTAssertEqual(canvas.inProgressStrokePointCount, 0)
+        XCTAssertEqual(canvas.annotations.count, 1)
+        guard case let .mosaic(points) = canvas.annotations[0].kind else {
+            return XCTFail("Expected brushed mosaic annotation")
+        }
+        XCTAssertGreaterThanOrEqual(points.count, 3)
     }
 
     func testClickingAnnotationKeepsCachedAnnotationLayer() throws {

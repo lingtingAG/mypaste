@@ -16,7 +16,7 @@ extension SelectionCanvasView {
 
     public override func mouseExited(with event: NSEvent) {
         let previous = cursorPoint
-        let oldHighlight = hoveredWindow?.localRect
+        let oldHighlightRect = hoveredWindow.map { conservativeWindowHighlightRect($0) }
         cursorPoint = nil
         hoveredWindow = nil
         updateCursor(at: nil)
@@ -24,9 +24,9 @@ extension SelectionCanvasView {
         if let previous {
             invalidateCursor(from: previous, to: previous)
         }
-        // 窗口高亮不在十字线那一横一竖里。不标脏旧矩形的话，高亮会留在画面上
-        if let oldHighlight {
-            invalidateRects([oldHighlight.insetBy(dx: -4, dy: -4)])
+        // 窗口高亮不在十字线那一横一竖里。不标脏旧矩形（含标题胶囊）的话，高亮会留在画面上
+        if let oldHighlightRect, !oldHighlightRect.isNull {
+            invalidateRects([oldHighlightRect])
         }
     }
 
@@ -123,13 +123,13 @@ extension SelectionCanvasView {
             addNumber(at: local)
         case .eraser:
             erase(at: local)
-        case .pen, .marker:
+        case .pen, .marker, .mosaic:
             dragState = .drawing(start: local)
             strokePoints = [local]
             strokeTool = tool
             currentAnnotation = nil
             needsDisplay = true
-        case .rectangle, .ellipse, .arrow, .mosaic, .blur:
+        case .rectangle, .ellipse, .arrow, .blur:
             dragState = .drawing(start: local)
             currentAnnotation = makeAnnotation(tool: tool, localStart: local, localEnd: local)
             needsDisplay = true
@@ -206,11 +206,31 @@ extension SelectionCanvasView {
 
         case .drawing:
             guard let selection else { break }
-            // 笔画预览不要跨事件持有 Annotation：那会让下一次 append 触发整条点列的写时复制
-            let oldRect = previewAnnotation.map { annotationRectInView($0, selection: selection) }
-            updateCurrentAnnotation(to: point, shift: shift)
-            let newRect = previewAnnotation.map { annotationRectInView($0, selection: selection) }
-            invalidateRects([oldRect, newRect].compactMap { $0 })
+            if let previousCount = self.strokePoints?.count, previousCount > 0 {
+                // 笔画预览：二次贝塞尔尾部只受最后 4 个点影响；按局部段标脏，避免每帧 O(N) 扫描整条笔画并整块重绘
+                // 不要用 `if let strokePoints` 跨越 updateCurrentAnnotation，否则会额外持有引用导致每次 append 触发 O(N) 写时复制
+                let tailStart = max(0, previousCount - 3)
+                var dirtyPoints = self.strokePoints.map { Array($0[tailStart...]) } ?? []
+                updateCurrentAnnotation(to: point, shift: shift)
+                if let updatedCount = self.strokePoints?.count, updatedCount > previousCount, let newest = self.strokePoints?.last {
+                    dirtyPoints.append(newest)
+                }
+                let kind: AnnotationKind
+                switch strokeTool {
+                case .marker: kind = .marker(points: dirtyPoints)
+                case .mosaic: kind = .mosaic(points: dirtyPoints)
+                default: kind = .pen(points: dirtyPoints)
+                }
+                let dirtyRect = Annotation.geometry(for: kind, lineWidth: currentLineWidth)
+                    .painted
+                    .offsetBy(dx: selection.minX, dy: selection.minY)
+                invalidateRects([dirtyRect])
+            } else {
+                let oldRect = currentAnnotation.map { annotationRectInView($0, selection: selection) }
+                updateCurrentAnnotation(to: point, shift: shift)
+                let newRect = currentAnnotation.map { annotationRectInView($0, selection: selection) }
+                invalidateRects([oldRect, newRect].compactMap { $0 })
+            }
 
         case .none:
             break

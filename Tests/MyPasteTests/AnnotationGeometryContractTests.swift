@@ -19,7 +19,7 @@ final class AnnotationGeometryContractTests: XCTestCase {
             ("pen", .pen(points: points)),
             ("marker", .marker(points: points)),
             ("text", .text(origin: CGPoint(x: 20, y: 30), string: "契约测试 contract", fontSize: 18, wrapWidth: 200)),
-            ("mosaic", .mosaic(rect)),
+            ("mosaic", .mosaic(points: points)),
             ("blur", .blur(rect)),
             ("number", .number(center: CGPoint(x: 120, y: 90), value: 1))
         ]

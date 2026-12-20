@@ -458,7 +458,7 @@ final class CoreTests: XCTestCase {
             Annotation(kind: .pen(points: [CGPoint(x: 20, y: 150), CGPoint(x: 40, y: 140), CGPoint(x: 80, y: 180)]), color: .purple),
             Annotation(kind: .marker(points: [CGPoint(x: 30, y: 210), CGPoint(x: 160, y: 210)]), color: .yellow),
             Annotation(kind: .text(origin: CGPoint(x: 20, y: 240), string: "Hello 截图", fontSize: 20, wrapWidth: nil), color: .red),
-            Annotation(kind: .mosaic(CGRect(x: 200, y: 20, width: 100, height: 80)), color: .red),
+            Annotation(kind: .mosaic(points: [CGPoint(x: 210, y: 50), CGPoint(x: 290, y: 50)]), color: .red),
             Annotation(kind: .blur(CGRect(x: 300, y: 20, width: 100, height: 80)), color: .red),
             Annotation(kind: .number(center: CGPoint(x: 250, y: 160), value: 1), color: .red),
         ]
@@ -490,7 +490,7 @@ final class CoreTests: XCTestCase {
         let image = try XCTUnwrap(context.makeImage())
 
         let annotations = [
-            Annotation(kind: .mosaic(CGRect(x: 10, y: 10, width: 100, height: 50)), color: .green, lineWidth: 4),
+            Annotation(kind: .mosaic(points: [CGPoint(x: 20, y: 30), CGPoint(x: 100, y: 30)]), color: .green, lineWidth: 4),
             Annotation(kind: .blur(CGRect(x: 10, y: 110, width: 100, height: 50)), color: .green, lineWidth: 4),
         ]
         let composed = try XCTUnwrap(ImageComposer.compose(

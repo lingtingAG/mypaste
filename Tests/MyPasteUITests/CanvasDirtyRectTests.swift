@@ -186,6 +186,79 @@ final class CanvasDirtyRectTests: XCTestCase {
         sendMouse(.leftMouseUp, at: CGPoint(x: 260, y: 220))
     }
 
+    func testMarkerTileCoversDrawnBoundsNotClippedToHitBounds() throws {
+        let selection = CGRect(x: 100, y: 100, width: 400, height: 300)
+        let marker = Annotation(
+            kind: .marker(points: [CGPoint(x: 80, y: 120), CGPoint(x: 220, y: 120)]),
+            color: .red,
+            lineWidth: 12
+        )
+        let source = RenderSource(
+            image: captured.image,
+            originInImage: Geometry.pixelRect(for: selection, scale: captured.scale).origin,
+            pixelsPerPoint: captured.scale
+        )
+        let tile = try XCTUnwrap(canvas.renderAnnotationTile([marker], selection: selection, source: source))
+        let tileHeightPoints = CGFloat(tile.image.height) / captured.scale
+        XCTAssertGreaterThanOrEqual(
+            tileHeightPoints,
+            marker.drawnBounds.height,
+            "瓦片必须覆盖荧光笔的真实绘制范围（drawnBounds），不能按 bounds 裁切"
+        )
+        XCTAssertGreaterThan(tileHeightPoints, marker.bounds.height + 8)
+    }
+
+    func testMouseExitedWindowHighlightCoversExtendedTitlePill() throws {
+        let narrowWindow = DetectedWindow(
+            windowID: 42,
+            ownerName: "A Very Long Application Name",
+            windowName: "Document With A Long Title",
+            localRect: CGRect(x: 40, y: 60, width: 50, height: 40),
+            cocoaRect: .zero
+        )
+        let expected = canvas.conservativeWindowHighlightRect(narrowWindow)
+        XCTAssertGreaterThan(expected.width, narrowWindow.localRect.width + 20)
+        canvas.hoveredWindow = narrowWindow
+        canvas.mouseExited(with: try XCTUnwrap(NSEvent.mouseEvent(
+            with: .mouseMoved,
+            location: CGPoint(x: 100, y: 100),
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: 0,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 1,
+            pressure: 1
+        )))
+        assertCovered(expected, by: canvas.lastDragInvalidationRects, label: "窄窗长标题高亮胶囊")
+    }
+
+    func testPenStrokeInvalidatesOnlyChangedTailSegment() throws {
+        drag(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 600, y: 500))
+        press("b", keyCode: 11, modifiers: .command)
+        sendMouse(.leftMouseDown, at: CGPoint(x: 120, y: 120))
+        for point in [
+            CGPoint(x: 180, y: 150),
+            CGPoint(x: 240, y: 180),
+            CGPoint(x: 300, y: 210),
+            CGPoint(x: 360, y: 240),
+            CGPoint(x: 420, y: 270),
+        ] {
+            sendMouse(.leftMouseDragged, at: point)
+        }
+        let rects = canvas.lastDragInvalidationRects
+        XCTAssertFalse(rects.isEmpty)
+        XCTAssertTrue(
+            rects.contains { $0.contains(CGPoint(x: 420, y: 270)) },
+            "最新笔画端点必须在脏区内"
+        )
+        XCTAssertFalse(
+            rects.contains { $0.contains(CGPoint(x: 120, y: 120)) },
+            "未变化的起始笔画段不应在每次拖笔时被重新标脏"
+        )
+        sendMouse(.leftMouseUp, at: CGPoint(x: 420, y: 270))
+    }
+
     // MARK: - 拖动标注
 
     func testMovingAnnotationInvalidatesOverlayAndSelectionChrome() throws {

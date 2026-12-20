@@ -161,9 +161,12 @@ public final class PinBoard {
     }
 
     public func closeAll() {
+        let wasSuppressed = isPersistingSuppressed
+        isPersistingSuppressed = true
         for pin in Array(pins) {
             pin.closePin()
         }
+        isPersistingSuppressed = wasSuppressed
         persistNow()
     }
 
@@ -417,7 +420,7 @@ public final class PinBoard {
             id: pin.persistenceID,
             fileName: fileURL.lastPathComponent,
             frame: frame,
-            alpha: pin.window?.alphaValue ?? 1,
+            alpha: pin.persistedAlpha,
             alwaysOnTop: pin.isAlwaysOnTop,
             originalText: pin.originalText,
             initialDisplaySize: pin.initialDisplaySize,
@@ -431,18 +434,16 @@ public final class PinBoard {
         persistWork?.cancel()
         persistWork = nil
         guard !isPersistingSuppressed else { return false }
-        guard store.canOverwriteManifest else {
-            notifyPersistFailure()
-            return false
-        }
         var records: [PersistedPin] = pins.compactMap { pin in
             guard let window = pin.window, let fileURL = pin.plannedFileURL ?? pin.ownedFileURL else { return nil }
             return persistedRecord(for: pin, fileURL: fileURL, hidden: !window.isVisible)
         }
-        for leftover in undeletedRecords + unrestoredRecords where !records.contains(where: { $0.id == leftover.id }) {
+        var seenIDs = Set(records.map(\.id))
+        for leftover in undeletedRecords + unrestoredRecords where seenIDs.insert(leftover.id).inserted {
             records.append(leftover)
         }
         do {
+            // saveRecords 内部在同一串行队列中重新校验清单完整性，无需先单独读盘一次
             try store.saveRecords(records)
             return true
         } catch {

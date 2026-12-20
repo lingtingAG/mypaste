@@ -23,6 +23,11 @@ enum RenderFontCache {
         RenderFontCacheStore.shared.monospacedSystemFont(size: size, weight: weight)
     }
 
+    /// 普通系统字体（窗口标题胶囊等使用）
+    static func systemFont(size: CGFloat, weight: NSFont.Weight) -> NSFont {
+        RenderFontCacheStore.shared.systemFont(size: size, weight: weight)
+    }
+
     /// 文本测量：结果只与「文本 + 字体」有关，与前景色无关。
     ///
     /// 等价于 `(text as NSString).size(withAttributes: [.font: font])`。
@@ -48,9 +53,7 @@ private struct RenderFontRequest: Hashable {
 
 private struct RenderMeasureRequest: Hashable {
     let text: String
-    let fontName: String
-    let pointSize: CGFloat
-    let traits: UInt32
+    let fontID: ObjectIdentifier
 }
 
 private final class RenderFontCacheStore: @unchecked Sendable {
@@ -59,6 +62,7 @@ private final class RenderFontCacheStore: @unchecked Sendable {
     private let lock = NSLock()
     private var digitFonts: [RenderFontRequest: NSFont] = [:]
     private var monoFonts: [RenderFontRequest: NSFont] = [:]
+    private var regularFonts: [RenderFontRequest: NSFont] = [:]
     private var measurements: [RenderMeasureRequest: CGSize] = [:]
 
     /// 测量缓存上限：拖选时角标文案一直在变，超限后整表清空（比逐条淘汰便宜）
@@ -84,13 +88,18 @@ private final class RenderFontCacheStore: @unchecked Sendable {
         return created
     }
 
+    func systemFont(size: CGFloat, weight: NSFont.Weight) -> NSFont {
+        let request = RenderFontRequest(size: size, weight: weight)
+        lock.lock()
+        defer { lock.unlock() }
+        if let cached = regularFonts[request] { return cached }
+        let created = NSFont.systemFont(ofSize: size, weight: weight)
+        regularFonts[request] = created
+        return created
+    }
+
     func measure(_ text: String, font: NSFont) -> CGSize {
-        let request = RenderMeasureRequest(
-            text: text,
-            fontName: font.fontName,
-            pointSize: font.pointSize,
-            traits: font.fontDescriptor.symbolicTraits.rawValue
-        )
+        let request = RenderMeasureRequest(text: text, fontID: ObjectIdentifier(font))
         lock.lock()
         if let cached = measurements[request] {
             lock.unlock()

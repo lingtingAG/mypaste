@@ -240,49 +240,28 @@ public final class PinStore: @unchecked Sendable {
             allowManifestOverwrite = false
             return .corrupted
         }
-        guard let object = try? JSONSerialization.jsonObject(with: data) else {
-            allowManifestOverwrite = false
-            return .corrupted
-        }
-        // 旧版曾直接写成数组的兼容：当作 v1 记录列表
-        let rawPins: [Any]
-        var schemaVersion = 1
-        if let array = object as? [Any] {
-            rawPins = array
-        } else if let json = object as? [String: Any] {
-            if let version = json["schemaVersion"] as? Int {
+        let decoder = JSONDecoder()
+        let rawItems: [LossyRecord]
+        if let envelope = try? decoder.decode(ManifestEnvelope.self, from: data) {
+            if let version = envelope.schemaVersion, version > Self.currentSchemaVersion {
                 // 更高版本是新版写出的清单：不认识就不能覆盖
-                guard version <= Self.currentSchemaVersion else {
-                    allowManifestOverwrite = false
-                    return .corrupted
-                }
-                schemaVersion = version
-            }
-            guard let pins = json["pins"] as? [Any] else {
                 allowManifestOverwrite = false
                 return .corrupted
             }
-            rawPins = pins
+            rawItems = envelope.pins
+        } else if let array = try? decoder.decode([LossyRecord].self, from: data) {
+            // 旧版曾直接写成数组的兼容：当作 v1 记录列表
+            rawItems = array
         } else {
             allowManifestOverwrite = false
             return .corrupted
         }
 
-        let decoder = JSONDecoder()
         var pins: [PersistedPin] = []
+        pins.reserveCapacity(rawItems.count)
         var failed = 0
-        for item in rawPins {
-            guard JSONSerialization.isValidJSONObject(item) else {
-                failed += 1
-                continue
-            }
-            // 低版本清单先补齐后来新增的字段，再按当前版本解码
-            let payload = schemaVersion < Self.currentSchemaVersion
-                ? Self.upgradeLegacyItem(item)
-                : item
-            guard let payloadData = try? JSONSerialization.data(withJSONObject: payload),
-                  let record = try? decoder.decode(Record.self, from: payloadData)
-            else {
+        for item in rawItems {
+            guard let record = item.record else {
                 failed += 1
                 continue
             }
@@ -305,15 +284,18 @@ public final class PinStore: @unchecked Sendable {
         return .partial(pins)
     }
 
-    /// 低版本清单补齐后来新增的字段：旧记录不该因为缺字段整条报废
-    private static func upgradeLegacyItem(_ item: Any) -> Any {
-        guard var dict = item as? [String: Any] else { return item }
-        if dict["frame"] == nil { dict["frame"] = [] }
-        if dict["alpha"] == nil { dict["alpha"] = 1 }
-        if dict["alwaysOnTop"] == nil { dict["alwaysOnTop"] = true }
-        if dict["initialDisplaySize"] == nil { dict["initialDisplaySize"] = [] }
-        if dict["isHidden"] == nil { dict["isHidden"] = false }
-        return dict
+    private struct ManifestEnvelope: Decodable {
+        let schemaVersion: Int?
+        let pins: [LossyRecord]
+    }
+
+    /// 单次 JSON 解码容忍坏条目，避免 JSONSerialization → 逐条 data → JSONDecoder 的双重解析。
+    private struct LossyRecord: Decodable {
+        let record: Record?
+
+        init(from decoder: Decoder) throws {
+            self.record = try? Record(from: decoder)
+        }
     }
 
     /// 清单里的 fileName 必须是纯基名，解析后仍要留在贴图目录内

@@ -19,10 +19,12 @@ extension SelectionCanvasView {
         }
 
         if let hoveredWindow, selection == nil {
-            // 窗口高亮的标题胶囊宽度依赖标题测量，用保守外扩矩形判交：
-            // 宁可多画一次，也不要因为估算过窄而漏画标题
-            if dirtyRect.intersects(conservativeWindowHighlightRect(hoveredWindow)) {
-                drawWindowHighlight(hoveredWindow, in: context)
+            // 窗口高亮的标题胶囊宽度依赖标题测量，绘制与脏区判交复用同一份几何
+            if let highlight = windowHighlightGeometry(hoveredWindow) {
+                let highlightBounds = highlight.rect.union(highlight.pill).insetBy(dx: -2, dy: -2)
+                if dirtyRect.intersects(highlightBounds) {
+                    drawWindowHighlight(hoveredWindow, geometry: highlight, in: context)
+                }
             }
         }
 
@@ -37,9 +39,9 @@ extension SelectionCanvasView {
             }
             // 拖选 / 手柄缩放 / 移动过程中也要看到实时尺寸与坐标，松手前就能对齐
             if tool != .text {
-                let badge = sizeBadgeLayout(for: selection).pill
-                if dirtyRect.intersects(badge.insetBy(dx: -2, dy: -2)) {
-                    drawSizeBadge(for: selection, in: context)
+                let badgeLayout = sizeBadgeLayout(for: selection)
+                if dirtyRect.intersects(badgeLayout.pill.insetBy(dx: -2, dy: -2)) {
+                    drawSizeBadge(layout: badgeLayout, in: context)
                 }
             }
         }
@@ -51,7 +53,7 @@ extension SelectionCanvasView {
             if shouldDrawMagnifier {
                 let loupe = Self.magnifierUnionRect(for: cursorPoint, in: bounds.size)
                 if dirtyRect.intersects(loupe.insetBy(dx: -2, dy: -2)) {
-                    drawMagnifier(at: cursorPoint, in: context)
+                    drawMagnifier(at: cursorPoint, union: loupe, in: context)
                 }
             }
         }
@@ -61,7 +63,7 @@ extension SelectionCanvasView {
 
     /// 窗口高亮的判交包围盒：填充矩形 + 标题胶囊的精确并集。
     /// 胶囊宽度由标题实测得出、且可能被右缘 clamp 左移，不能用固定余量估算。
-    private func conservativeWindowHighlightRect(_ window: DetectedWindow) -> CGRect {
+    func conservativeWindowHighlightRect(_ window: DetectedWindow) -> CGRect {
         guard let geometry = windowHighlightGeometry(window) else { return .null }
         return geometry.rect.union(geometry.pill).insetBy(dx: -2, dy: -2)
     }
@@ -70,12 +72,8 @@ extension SelectionCanvasView {
     private func windowHighlightGeometry(_ window: DetectedWindow) -> (rect: CGRect, pill: CGRect)? {
         let rect = window.localRect.intersection(bounds)
         guard !rect.isNull else { return nil }
-        let font = NSFont.systemFont(ofSize: 11, weight: .medium)
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: NSColor.white,
-        ]
-        let size = (window.title as NSString).size(withAttributes: attributes)
+        let font = RenderFontCache.systemFont(size: 11, weight: .medium)
+        let size = RenderFontCache.measure(window.title, font: font)
         let pill = CGRect(
             x: rect.minX + 8,
             y: rect.minY + 8,
@@ -327,7 +325,8 @@ extension SelectionCanvasView {
         let scale = captured.scale
         var bounds = CGRect.null
         for annotation in annotations {
-            bounds = bounds.union(annotation.bounds)
+            // 必须使用真实绘制范围（drawnBounds），否则粗荧光笔与大箭头翼会被瓦片裁边
+            bounds = bounds.union(annotation.drawnBounds)
         }
         guard !bounds.isNull, bounds.width > 0, bounds.height > 0, scale > 0 else { return nil }
         // 外扩一点，避免描边与抗锯齿在瓦片边缘被裁掉
@@ -495,8 +494,7 @@ extension SelectionCanvasView {
         )
     }
 
-    func drawSizeBadge(for selection: CGRect, in context: CGContext) {
-        let layout = sizeBadgeLayout(for: selection)
+    func drawSizeBadge(layout: SizeBadgeLayout, in context: CGContext) {
         let pill = layout.pill
         UITheme.drawPanel(in: pill, radius: UITheme.controlCornerRadius)
         let textY = pill.minY + (pill.height - layout.sizeSize.height) / 2
@@ -511,8 +509,11 @@ extension SelectionCanvasView {
         _ = context
     }
 
-    func drawWindowHighlight(_ window: DetectedWindow, in context: CGContext) {
-        guard let geometry = windowHighlightGeometry(window) else { return }
+    func drawWindowHighlight(
+        _ window: DetectedWindow,
+        geometry: (rect: CGRect, pill: CGRect),
+        in context: CGContext
+    ) {
         let rect = geometry.rect
         NSColor.controlAccentColor.withAlphaComponent(0.12).setFill()
         rect.fill()
@@ -523,7 +524,7 @@ extension SelectionCanvasView {
 
         UITheme.drawBadge(
             text: window.title,
-            font: NSFont.systemFont(ofSize: 11, weight: .medium),
+            font: RenderFontCache.systemFont(size: 11, weight: .medium),
             textColor: NSColor.white,
             in: geometry.pill,
             fill: NSColor.controlAccentColor.withAlphaComponent(0.94),
@@ -681,7 +682,7 @@ extension SelectionCanvasView {
         invalidateRects(rects)
     }
 
-    func drawMagnifier(at cursor: CGPoint, in context: CGContext) {
+    func drawMagnifier(at cursor: CGPoint, union precomputedUnion: CGRect? = nil, in context: CGContext) {
         let scale = captured.scale
         let image = captured.image
         let imageWidth = CGFloat(image.width)
@@ -705,7 +706,7 @@ extension SelectionCanvasView {
         guard let crop = image.cropping(to: sourceRect) else { return }
 
         // 几何与局部重绘脏区共用 magnifierUnionRect，避免两处常量漂移
-        let union = Self.magnifierUnionRect(for: cursor, in: bounds.size)
+        let union = precomputedUnion ?? Self.magnifierUnionRect(for: cursor, in: bounds.size)
         let origin = union.origin
         let loupeSize = CGSize(width: union.width, height: 126)
         let infoHeight = union.height - loupeSize.height - 6
