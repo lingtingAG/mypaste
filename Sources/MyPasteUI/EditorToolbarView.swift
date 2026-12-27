@@ -19,9 +19,22 @@ public protocol EditorToolbarDelegate: AnyObject {
     func toolbar(_ toolbar: EditorToolbarView, perform action: EditorToolbarAction)
 }
 
-final class ToolbarButton: NSButton {
+final class ToolbarButton: NSView {
     /// 胶囊文字按钮（如「复制」）专用：文字颜色随选中 / 主题自动维护。
-    var labelText: String?
+    let labelText: String?
+    let buttonWidth: CGFloat
+    let buttonHeight: CGFloat
+    private let labelFont = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
+    private(set) var image: NSImage?
+    private var storedTag = 0
+    override var tag: Int {
+        get { storedTag }
+        set { storedTag = newValue }
+    }
+    var target: AnyObject?
+    var action: Selector?
+    var isEnabled = true
+    private var isPressing = false
     var theme: InterfaceTheme
 
     var isSelectedState = false {
@@ -55,21 +68,14 @@ final class ToolbarButton: NSButton {
         self.theme = theme
         self.labelText = labelText
         let spec = Self.spec(for: theme, hasLabel: labelText != nil)
+        self.buttonWidth = spec.width
+        self.buttonHeight = spec.height
         super.init(frame: NSRect(x: 0, y: 0, width: spec.width, height: spec.height))
-        isBordered = false
-        bezelStyle = .regularSquare
-        imagePosition = .imageOnly
-        setButtonType(.momentaryChange)
-        refusesFirstResponder = true
         self.toolTip = tooltip
         setAccessibilityLabel(accessibilityLabel)
-        let image = Self.symbol(names: symbolNames, pointSize: spec.pointSize, weight: .medium)
-        self.image = image
-        font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
-        // 所有图标与文字都由 draw(_:) 自绘，button.title 恒为空：
-        // 不让 NSButtonCell 参与绘制（否则图像渲染异常时 AppKit 会退化成画系统标题「格式」，
-        // 无边框 imageLeft 也会把图标钉在左边缘、标题框拉到最右撑出大间距）。
-        title = ""
+        // 自绘 NSView，不走 NSButtonCell：彻底避免其 9.5pt 高度固有尺寸约束与 28pt 高度冲突导致按钮越框/挤到右边缘，
+        // 同时杜绝图像退化时 AppKit 画系统标题「格式」。
+        self.image = Self.symbol(names: symbolNames, pointSize: spec.pointSize, weight: .medium)
         wantsLayer = true
         layer?.cornerRadius = spec.cornerRadius
         translatesAutoresizingMaskIntoConstraints = false
@@ -79,6 +85,30 @@ final class ToolbarButton: NSButton {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: buttonWidth, height: buttonHeight)
+    }
+
+    func performClick(_ sender: Any?) {
+        guard isEnabled, let action else { return }
+        _ = NSApp.sendAction(action, to: target, from: self)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard isEnabled else { return }
+        isPressing = true
+        needsDisplay = true
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard isPressing else { return }
+        isPressing = false
+        needsDisplay = true
+        if bounds.contains(convert(event.locationInWindow, from: nil)) {
+            performClick(self)
+        }
+    }
 
     static func spec(for theme: InterfaceTheme, hasLabel: Bool) -> (width: CGFloat, height: CGFloat, cornerRadius: CGFloat, pointSize: CGFloat) {
         switch theme {
@@ -133,7 +163,7 @@ final class ToolbarButton: NSButton {
         guard let labelText, !labelText.isEmpty else {
             return (NSRect(x: (rect.width - side) / 2, y: (rect.height - side) / 2, width: side, height: side), nil)
         }
-        let font = self.font ?? NSFont.systemFont(ofSize: 11.5, weight: .semibold)
+        let font = labelFont
         let textSize = (labelText as NSString).size(withAttributes: [.font: font])
         let gap: CGFloat = 5
         let groupWidth = side + gap + textSize.width
@@ -149,7 +179,7 @@ final class ToolbarButton: NSButton {
         tintedIcon?.draw(in: layout.icon)
         if let labelText, let labelRect = layout.label {
             (labelText as NSString).draw(at: labelRect.origin, withAttributes: [
-                .font: font ?? NSFont.systemFont(ofSize: 11.5, weight: .semibold),
+                .font: labelFont,
                 .foregroundColor: iconForeground,
             ])
         }
@@ -552,6 +582,8 @@ private final class FontSizeButton: NSButton {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    override var intrinsicContentSize: NSSize { NSSize(width: 68, height: 22) }
+
     func updateFontSize(_ size: CGFloat) {
         guard abs(size - fontSize) > 0.01 else { return }
         fontSize = size
@@ -847,14 +879,7 @@ public final class EditorToolbarView: NSView {
         textOptionsStack.isHidden = !textContext
         mosaicOptionsStack.isHidden = !mosaicContext
 
-        // 选项栈显隐会改变行高与宽度（马赛克行带分段开关与数值标签，比普通线宽圆点高），
-        // 每次更新后按内容实测重算面板尺寸，避免切换工具时按钮溢出圆角面板
-        if let contentStack {
-            contentStack.layoutSubtreeIfNeeded()
-            contentHeight = max(64, ceil(contentStack.fittingSize.height))
-            contentWidth = max(544, ceil(contentStack.fittingSize.width))
-        }
-        invalidateIntrinsicContentSize()
+        updateContentSize()
 
         undoButton.isEnabled = canUndo
         undoButton.setEnabledOpacity(canUndo ? 1 : 0.35)
@@ -961,6 +986,13 @@ public final class EditorToolbarView: NSView {
             row1.addArrangedSubview(separator())
         }
 
+        // 弹性间隔把「复制/保存/贴图/取消」动作组推到行尾：无论第一行工具数与第二行宽度如何，
+        // 取消按钮右边缘始终对齐面板内边距（右内边距恒为 10pt），不会贴死或悬空一大截。
+        let trailingSpacer = NSView()
+        trailingSpacer.translatesAutoresizingMaskIntoConstraints = false
+        trailingSpacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        trailingSpacer.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        row1.addArrangedSubview(trailingSpacer)
         row1.addArrangedSubview(copyButton)
         row1.addArrangedSubview(saveButton)
         row1.addArrangedSubview(pinButton)
@@ -1041,21 +1073,37 @@ public final class EditorToolbarView: NSView {
 
         let content = NSStackView(views: [row1, row2])
         content.orientation = .vertical
-        content.alignment = .leading
+        content.alignment = .width
         content.spacing = 5
         content.edgeInsets = NSEdgeInsets(top: 8, left: 10, bottom: 7, right: 10)
         content.translatesAutoresizingMaskIntoConstraints = false
         addSubview(content)
         contentStack = content
         content.layoutSubtreeIfNeeded()
-        contentHeight = max(64, content.fittingSize.height)
-        contentWidth = max(544, ceil(content.fittingSize.width))
         NSLayoutConstraint.activate([
             content.leadingAnchor.constraint(equalTo: leadingAnchor),
             content.trailingAnchor.constraint(equalTo: trailingAnchor),
             content.topAnchor.constraint(equalTo: topAnchor),
             content.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
+        layoutSubtreeIfNeeded()
+        updateContentSize()
+    }
+
+    /// 直接按第一、二行实测宽度与内容内边距（左右各 10、上 8、下 7、行距 5）计算面板尺寸。
+    /// 不用外层 NSStackView 的 fittingSize：vertical leading 栈在测量时会少算右侧 edgeInset，导致「取消」按钮贴死右边缘。
+    private func updateContentSize() {
+        guard let contentStack, contentStack.arrangedSubviews.count == 2 else { return }
+        layoutSubtreeIfNeeded()
+        let row1 = contentStack.arrangedSubviews[0]
+        let row2 = contentStack.arrangedSubviews[1]
+        row1.layoutSubtreeIfNeeded()
+        row2.layoutSubtreeIfNeeded()
+        let width = max(row1.fittingSize.width, row2.fittingSize.width) + 20
+        let height = row1.fittingSize.height + row2.fittingSize.height + contentStack.spacing + 8 + 7
+        contentWidth = max(544, ceil(width))
+        contentHeight = max(64, ceil(height))
+        invalidateIntrinsicContentSize()
     }
 
     private func separator() -> ToolbarSeparator {

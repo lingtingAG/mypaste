@@ -128,7 +128,6 @@ final class ThemeAndUsageTests: XCTestCase {
                 }
                 for button in rowOneButtons {
                     XCTAssertNotNil(button.image, "\(theme) \(tool.title) 下存在无图标按钮：\(button.accessibilityLabel() ?? "")")
-                    XCTAssertTrue(button.title.isEmpty, "图标按钮不得保留可绘制的 title")
                 }
                 for i in 0..<rowOneButtons.count {
                     for j in (i + 1)..<rowOneButtons.count {
@@ -151,7 +150,6 @@ final class ThemeAndUsageTests: XCTestCase {
             button.updateBackground()
             button.frame = NSRect(x: 0, y: 0, width: 62, height: 28)
             button.layoutSubtreeIfNeeded()
-            XCTAssertTrue(button.title.isEmpty, "文字自绘，button.title 必须为空")
             let layout = button.contentLayout(in: button.bounds)
             let label = try XCTUnwrap(layout.label)
             XCTAssertEqual(label.minX - layout.icon.maxX, 5, accuracy: 0.01, "图标与文字间距固定为 5pt")
@@ -263,6 +261,87 @@ final class ThemeAndUsageTests: XCTestCase {
         XCTAssertEqual(backMode, .customPopover)
         XCTAssertTrue(button.target as AnyObject? === popoverTarget)
         XCTAssertEqual(rightGestures().count, 1)
+    }
+
+    func testToolbarRowsHaveExactButtonHeightsAndRightMargin() {
+        let originalTheme = AppSettings.shared.interfaceTheme
+        defer { AppSettings.shared.interfaceTheme = originalTheme }
+
+        for theme in InterfaceTheme.allCases {
+            AppSettings.shared.interfaceTheme = theme
+            let toolbar = EditorToolbarView()
+            for tool in [Tool.move, .pen, .text, .mosaic] {
+                toolbar.update(
+                    tool: tool, color: .red, lineWidth: 4, fontSize: 20,
+                    showsTextOptions: tool == .text, isTextEditing: false,
+                    canUndo: true, canRedo: true, showsMosaicOptions: tool == .mosaic
+                )
+                toolbar.frame = NSRect(origin: .zero, size: toolbar.intrinsicContentSize)
+                toolbar.layoutSubtreeIfNeeded()
+                let allButtons = toolbar.descendants(of: ToolbarButton.self)
+                let visibleButtons = allButtons.filter { button in
+                    !button.isHidden && button.convert(button.bounds, to: toolbar).height > 0
+                }
+                for button in visibleButtons {
+                    let r = button.convert(button.bounds, to: toolbar)
+                    XCTAssertEqual(r.height, button.buttonHeight, accuracy: 0.5, "\(theme) \(tool.title) 按钮 \(button.accessibilityLabel() ?? "") 高度被拉伸/压缩")
+                    XCTAssertGreaterThanOrEqual(r.minX, 0)
+                    XCTAssertLessThanOrEqual(r.maxX, toolbar.bounds.width + 0.5, "按钮不得越出工具栏右边缘")
+                }
+                let closeButton = try! XCTUnwrap(allButtons.first { $0.accessibilityLabel() == "取消" })
+                let closeRect = closeButton.convert(closeButton.bounds, to: toolbar)
+                let rightInset = toolbar.bounds.maxX - closeRect.maxX
+                XCTAssertEqual(rightInset, 10, accuracy: 1.0, "\(theme) \(tool.title) 取消按钮右内边距应为 10pt（实测 \(rightInset)）")
+            }
+        }
+    }
+
+    func testStatusMenuExpansionIsNonAnimatedAndPreservesHover() throws {
+        for theme in [InterfaceTheme.viewfinder, .stack] {
+            let (popover, panel) = StatusMenuPopoverFactory.makePopover(
+                theme: theme,
+                sections: [
+                    StatusMenuSectionModel(title: "常用", items: [
+                        StatusMenuItemModel(id: "capture", title: "截图", symbol: "viewfinder"),
+                        StatusMenuItemModel(id: "delay", title: "截图倒计时", symbol: "timer", submenuKey: "delay"),
+                    ]),
+                ],
+                submenus: ["delay": [
+                    StatusMenuItemModel(id: "d0", title: "立即", symbol: "", isSubItem: true),
+                    StatusMenuItemModel(id: "d3", title: "3 秒", symbol: "", isSubItem: true),
+                    StatusMenuItemModel(id: "d5", title: "5 秒", symbol: "", isSubItem: true),
+                ]],
+                footerStatusTitle: "屏幕录制权限：已开启", footerStatusOK: true,
+                footerStatusAction: {}, headerShortcutText: "F1 截图"
+            )
+            XCTAssertFalse(popover.animates, "展开/收起子菜单不得开启 NSPopover 动画（否则整窗抖动）")
+
+            // 模拟鼠标悬停在「截图倒计时」上（走真实 mouseEntered 入口）
+            let hoveredRow = try XCTUnwrap(panel.subviews.compactMap { $0 as? StatusMenuRowView }.first { $0.itemModel.id == "delay" })
+            let event = try XCTUnwrap(NSEvent.mouseEvent(
+                with: .mouseMoved, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: 0, context: nil, eventNumber: 0, clickCount: 0, pressure: 0
+            ))
+            hoveredRow.mouseEntered(with: event)
+            XCTAssertTrue(hoveredRow.isHovered)
+
+            let heightBefore = panel.frame.height
+            let captureRectBefore = try XCTUnwrap(panel.subviews.compactMap { $0 as? StatusMenuRowView }.first { $0.itemModel.id == "capture" }).frame
+
+            panel.expandSubmenu(key: "delay")
+
+            let expectedGrowth = CGFloat(3 * 29 + 3) // 3 个子项 × 29pt 步距 + 3pt 尾部间隙
+            XCTAssertEqual(panel.frame.height - heightBefore, expectedGrowth, accuracy: 0.5, "展开高度必须是精确增量，不能多跳/少跳")
+            XCTAssertEqual(popover.contentSize.height, panel.frame.height, accuracy: 0.5, "popover 与面板高度必须一致")
+            XCTAssertEqual(panel.frame.origin, .zero)
+
+            let captureRowAfter = try XCTUnwrap(panel.subviews.compactMap { $0 as? StatusMenuRowView }.first { $0.itemModel.id == "capture" })
+            XCTAssertEqual(captureRowAfter.frame, captureRectBefore, "上方未变化行位置不得移动")
+            let newDelayRow = try XCTUnwrap(panel.subviews.compactMap { $0 as? StatusMenuRowView }.first { $0.itemModel.id == "delay" })
+            XCTAssertTrue(newDelayRow.isHovered, "展开后鼠标所在行悬停高亮不得闪断")
+            XCTAssertTrue(newDelayRow.isExpanded)
+            XCTAssertTrue(panel.visibleRowTitles.contains("3 秒"))
+        }
     }
 
     // MARK: - 自绘菜单栏下拉面板

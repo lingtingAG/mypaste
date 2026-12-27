@@ -54,7 +54,7 @@ final class StatusMenuRowView: NSView {
     var isHighlighted = false {
         didSet { needsDisplay = true }
     }
-    private var isHovered = false {
+    var isHovered = false {
         didSet { needsDisplay = true }
     }
     var onClick: ((StatusMenuItemModel) -> Void)?
@@ -279,6 +279,10 @@ final class StatusMenuPanelView: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     private func rebuildRows(notifySize: Bool) {
+        // 记录鼠标悬停行与键盘高亮行的 id：展开/收起子菜单重建视图后原样恢复，避免高亮闪断像整窗抖了一下
+        let hoveredIDs = Set(rows.filter { $0.isHovered }.map { $0.itemModel.id })
+        let highlightedID = rows.first(where: { $0.isHighlighted })?.itemModel.id
+
         for row in rows { row.removeFromSuperview() }
         rows = []
         sectionTitleFrames = []
@@ -377,8 +381,14 @@ final class StatusMenuPanelView: NSView {
         _ = appendItem(quitItem, atY: y, x: 8, width: Self.panelWidth - 16, height: 31, step: 32)
         y += 32 + 8
 
-        frame = NSRect(x: 0, y: 0, width: Self.panelWidth, height: ceil(y))
+        for row in rows where hoveredIDs.contains(row.itemModel.id) {
+            row.isHovered = true
+        }
+        frame = NSRect(origin: frame.origin, size: CGSize(width: Self.panelWidth, height: ceil(y)))
         highlightedIndex = -1
+        if let highlightedID, let idx = rows.filter({ $0.selectableByKeyboard }).firstIndex(where: { $0.itemModel.id == highlightedID }) {
+            highlightedIndex = idx
+        }
         refreshHighlights()
         needsDisplay = true
         if notifySize {
@@ -569,6 +579,8 @@ enum StatusMenuPopoverFactory {
         let popover = NSPopover()
         popover.appearance = NSAppearance(named: .aqua)
         popover.behavior = .transient
+        // 展开子菜单高度变化时不做窗口滑动/缩放动画，避免整个菜单被带着弹动
+        popover.animates = false
         let contentVC = NSViewController()
         contentVC.view = panel
         popover.contentViewController = contentVC
@@ -577,10 +589,9 @@ enum StatusMenuPopoverFactory {
         panel.onClose = { [weak popover] in
             popover?.close()
         }
-        panel.onSizeChange = { [weak popover, weak panel, weak contentVC] size in
-            guard let panel, let contentVC else { return }
-            panel.frame.size = size
-            contentVC.preferredContentSize = size
+        // 尺寸只写一处：popover.contentSize（由系统同步 contentView 尺寸），避免三路写 frame 互相拉扯抖动。
+        // 不需要强捕获 panel / contentVC，仅靠闭包参数回传尺寸即可。
+        panel.onSizeChange = { [weak popover] size in
             popover?.contentSize = size
         }
         return (popover, panel)
