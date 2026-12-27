@@ -93,7 +93,7 @@ final class MotionTests: XCTestCase {
     /// 提示条出现后：模型 opacity 是终态 1；淡出走完后模型值落到 0，面板才关掉
     func testAppNoticeFadesInToOpaqueAndFadesOutToZero() throws {
         AppNotice.show(title: "动效回归提示", detail: "淡入淡出", duration: 0.2, dedupe: false)
-        let panel = try XCTUnwrap(AppNotice.panelForTesting)
+        let panel = try XCTUnwrap(AppNotice.panel)
         XCTAssertEqual(
             panel.contentView?.layer?.opacity,
             1,
@@ -150,16 +150,16 @@ final class MotionTests: XCTestCase {
         let controller = PreferencesWindowController(settings: settings, onHotkeysChanged: { [] })
 
         // 首次：整页错峰入场
-        controller.selectPageForTesting(index: 0, animated: true)
-        let firstCards = Self.cards(in: try XCTUnwrap(Self.visibleScrollView(in: controller.rootViewForTesting())))
+        controller.selectPage(.hotkeys, animated: true)
+        let firstCards = Self.cards(in: try XCTUnwrap(Self.visibleScrollView(in: controller.window?.contentView)))
         XCTAssertTrue(
             firstCards.contains(where: Self.hasTranslationAnimation),
             "首次入场应逐项错峰上移"
         )
 
         // 第二次：只做整页淡入
-        controller.selectPageForTesting(index: 1, animated: true)
-        let secondScrollView = try XCTUnwrap(Self.visibleScrollView(in: controller.rootViewForTesting()))
+        controller.selectPage(.capture, animated: true)
+        let secondScrollView = try XCTUnwrap(Self.visibleScrollView(in: controller.window?.contentView))
         let secondCards = Self.cards(in: secondScrollView)
         XCTAssertFalse(secondCards.isEmpty, "分页里应有卡片")
         for card in secondCards {

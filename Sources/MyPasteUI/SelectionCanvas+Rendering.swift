@@ -50,6 +50,12 @@ extension SelectionCanvasView {
             if selection == nil {
                 drawCrosshair(at: cursorPoint, in: context)
             }
+            if tool == .mosaic {
+                let ringRect = mosaicCursorRingRect(at: cursorPoint)
+                if dirtyRect.intersects(ringRect) {
+                    drawMosaicCursorRing(at: cursorPoint, in: context)
+                }
+            }
             if shouldDrawMagnifier {
                 let loupe = Self.magnifierUnionRect(for: cursorPoint, in: bounds.size)
                 if dirtyRect.intersects(loupe.insetBy(dx: -2, dy: -2)) {
@@ -90,6 +96,27 @@ extension SelectionCanvasView {
     var isCreatingSelection: Bool {
         if case .creating = dragState { return true }
         return false
+    }
+
+    /// 马赛克笔刷光标外沿：绘制与光标脏区共用同一个函数，保证拖动光标不留圆环残影。
+    func mosaicCursorRingRect(at point: CGPoint) -> CGRect {
+        let width = Annotation.mosaicBrushWidth(lineWidth: displayedMosaicLineWidth)
+        return CGRect(x: point.x - width / 2, y: point.y - width / 2, width: width, height: width)
+            .insetBy(dx: -3, dy: -3)
+    }
+
+    private func drawMosaicCursorRing(at point: CGPoint, in context: CGContext) {
+        let width = Annotation.mosaicBrushWidth(lineWidth: displayedMosaicLineWidth)
+        context.saveGState()
+        let circle = NSBezierPath(ovalIn: CGRect(x: point.x - width / 2, y: point.y - width / 2, width: width, height: width))
+        NSColor.white.withAlphaComponent(0.92).setStroke()
+        circle.lineWidth = 1.4
+        circle.stroke()
+        NSColor.black.withAlphaComponent(0.45).setStroke()
+        let outer = NSBezierPath(ovalIn: CGRect(x: point.x - width / 2 - 1, y: point.y - width / 2 - 1, width: width + 2, height: width + 2))
+        outer.lineWidth = 0.8
+        outer.stroke()
+        context.restoreGState()
     }
 
     /// 绘制与脏区共用：取色模式始终显示放大镜（含信息条），编辑模式跟随设置。
@@ -581,6 +608,9 @@ extension SelectionCanvasView {
             if shouldDrawMagnifier {
                 // 放大镜外描边 lineWidth 2，脏区外扩 2pt
                 rects.append(Self.magnifierUnionRect(for: point, in: bounds.size).insetBy(dx: -2, dy: -2))
+            }
+            if tool == .mosaic {
+                rects.append(mosaicCursorRingRect(at: point))
             }
         }
         return rects.map { $0.intersection(bounds) }.filter { !$0.isNull }

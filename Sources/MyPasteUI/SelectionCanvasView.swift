@@ -115,6 +115,8 @@ public final class SelectionCanvasView: NSView, EditorToolbarDelegate {
     var currentColor = AppSettings.shared.toolColor
     var currentLineWidth = AppSettings.shared.toolLineWidth
     var currentFontSize = AppSettings.shared.toolFontSize
+    var currentMosaicMode = AppSettings.shared.mosaicMode
+    var currentMosaicLineWidth = AppSettings.shared.mosaicLineWidth
 
     var dragState: CanvasDragState = .none
     var cursorPoint: CGPoint?

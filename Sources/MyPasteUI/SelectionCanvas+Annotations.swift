@@ -126,10 +126,17 @@ extension SelectionCanvasView {
 
     func makeStrokeAnnotation() -> Annotation? {
         guard let points = strokePoints, !points.isEmpty else { return nil }
+        if strokeTool == .mosaic {
+            return Annotation(
+                kind: .mosaic(points: points),
+                color: currentColor,
+                lineWidth: currentMosaicLineWidth,
+                mosaicMode: currentMosaicMode
+            )
+        }
         let kind: AnnotationKind
         switch strokeTool {
         case .marker: kind = .marker(points: points)
-        case .mosaic: kind = .mosaic(points: points)
         default: kind = .pen(points: points)
         }
         return Annotation(
@@ -216,7 +223,13 @@ extension SelectionCanvasView {
     func syncStyleFromSelection() {
         guard let selected = selectedAnnotation else { return }
         currentColor = selected.color
-        currentLineWidth = selected.lineWidth
+        if case .mosaic = selected.kind {
+            // 马赛克线宽是笔刷档位，不覆盖画笔 / 箭头等工具的 currentLineWidth
+            currentMosaicMode = selected.mosaicMode
+            currentMosaicLineWidth = selected.lineWidth
+        } else {
+            currentLineWidth = selected.lineWidth
+        }
         if case let .text(_, _, fontSize, _) = selected.kind {
             currentFontSize = fontSize
         }

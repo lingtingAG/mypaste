@@ -222,7 +222,8 @@ extension SelectionCanvasView {
                 case .mosaic: kind = .mosaic(points: dirtyPoints)
                 default: kind = .pen(points: dirtyPoints)
                 }
-                let dirtyRect = Annotation.geometry(for: kind, lineWidth: currentLineWidth)
+                let strokeWidth = strokeTool == .mosaic ? currentMosaicLineWidth : currentLineWidth
+                let dirtyRect = Annotation.geometry(for: kind, lineWidth: strokeWidth)
                     .painted
                     .offsetBy(dx: selection.minX, dy: selection.minY)
                 invalidateRects([dirtyRect])
@@ -374,7 +375,13 @@ extension SelectionCanvasView {
 
     func selectAnnotation(_ annotation: Annotation) {
         currentColor = annotation.color
-        currentLineWidth = annotation.lineWidth
+        if case .mosaic = annotation.kind {
+            // 马赛克线宽是笔刷档位（5/8/12/16），不污染画笔的 6 档 currentLineWidth
+            currentMosaicMode = annotation.mosaicMode
+            currentMosaicLineWidth = annotation.lineWidth
+        } else {
+            currentLineWidth = annotation.lineWidth
+        }
         if case let .text(_, _, fontSize, _) = annotation.kind {
             currentFontSize = fontSize
         }

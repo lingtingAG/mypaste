@@ -38,8 +38,9 @@ for key in CFBundleShortVersionString CFBundleVersion; do
     fi
 done
 
-swift build -c "$CONFIG"
-BIN_DIR="$(swift build -c "$CONFIG" --show-bin-path)"
+# 本机内层 sandbox-exec 被系统拒绝（不加会报 Invalid manifest），与 AGENTS.md 约定一致
+swift build --disable-sandbox -c "$CONFIG"
+BIN_DIR="$(swift build --disable-sandbox -c "$CONFIG" --show-bin-path)"
 
 APP="$ROOT/build/MyPaste.app"
 # 先在暂存目录里组装并校验，全部通过才替换旧产物：

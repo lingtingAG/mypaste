@@ -94,8 +94,27 @@ extension SelectionCanvasView {
             isTextEditing: textEditingBox != nil,
             canUndo: !undoStack.isEmpty,
             canRedo: !redoStack.isEmpty,
-            highlightsTextTool: !AppSettings.shared.hasUsedTextAnnotation && tool != .text
+            highlightsTextTool: !AppSettings.shared.hasUsedTextAnnotation && tool != .text,
+            showsMosaicOptions: isMosaicStyleContext,
+            mosaicMode: displayedMosaicMode,
+            mosaicLineWidth: displayedMosaicLineWidth
         )
+        // 工具切换可能改变工具栏内容高度 / 宽度（例如马赛克的专属样式行），同步刷新外框
+        layoutToolbar()
+    }
+
+    private var displayedMosaic: Annotation? {
+        guard tool == .move, let index = selectedAnnotationIndex else { return nil }
+        return annotations[index].kind.tool == .mosaic ? annotations[index] : nil
+    }
+
+    private var displayedMosaicMode: MosaicMode {
+        displayedMosaic?.mosaicMode ?? currentMosaicMode
+    }
+
+    /// 光标圆环与工具栏显示用的笔刷线宽：绘制马赛克时取下一笔线宽，选中已有马赛克时取该笔线宽。
+    var displayedMosaicLineWidth: CGFloat {
+        displayedMosaic?.lineWidth ?? currentMosaicLineWidth
     }
 
     public func toolbar(_ toolbar: EditorToolbarView, perform action: EditorToolbarAction) {
@@ -118,6 +137,8 @@ extension SelectionCanvasView {
             break
         case let .selectLineWidth(width):
             applyLineWidth(width)
+        case let .selectMosaicMode(mode):
+            applyMosaicMode(mode)
         case .undo:
             undoLastAnnotation()
         case .redo:

@@ -43,9 +43,9 @@ final class ToolbarAnimationTests: XCTestCase {
         let button = makeButton()
         button.isHinted = true
         XCTAssertEqual(button.layer?.borderWidth ?? -1, 1)
-        button.isHoveringForTesting = true
+        button.simulateHover(true)
         XCTAssertEqual(button.layer?.borderWidth ?? -1, 1, "悬停不应重写提示描边")
-        button.isHoveringForTesting = false
+        button.simulateHover(false)
         XCTAssertEqual(button.layer?.borderWidth ?? -1, 1, "悬停不应重写提示描边")
     }
 
@@ -67,8 +67,8 @@ final class ToolbarAnimationTests: XCTestCase {
 
     func testUndoRedoUseLayerOpacityForDisabledState() throws {
         let toolbar = EditorToolbarView()
-        let undo = toolbar.undoButtonForTesting
-        let redo = toolbar.redoButtonForTesting
+        let undo = try XCTUnwrap(toolbar.undoControl, "工具栏必须包含撤销按钮")
+        let redo = try XCTUnwrap(toolbar.redoControl, "工具栏必须包含重做按钮")
 
         toolbar.update(
             tool: .move,

@@ -152,6 +152,10 @@ public enum DebugSnapshots {
         try renderPreferences(directory: directory, outputs: &outputs)
         try renderHistory(desktop: desktop, directory: directory, outputs: &outputs)
         try renderMenuBarIcon(directory: directory, outputs: &outputs)
+        if let usageDoc = preferencesFullUsageView() {
+            try write(usageDoc, name: "14-preferences-usage-full.png", to: directory, outputs: &outputs)
+        }
+        try renderInterfaceThemes(directory: directory, outputs: &outputs)
         try renderAppNotice(desktop: desktop, directory: directory, outputs: &outputs)
 
         return outputs
@@ -283,95 +287,186 @@ public enum DebugSnapshots {
 
     @MainActor
     private static func renderMenuBarIcon(directory: URL, outputs: inout [URL]) throws {
-        let canvasSize = CGSize(width: 620, height: 330)
+        let canvasSize = CGSize(width: 760, height: 470)
         guard let image = OffscreenRenderer.render(size: canvasSize, scale: 2, draw: { context in
             NSColor(calibratedWhite: 0.95, alpha: 1).setFill()
             CGRect(origin: .zero, size: canvasSize).fill()
+            drawText("菜单栏图标（三套主题，18 × 18 pt 单色模板）", at: CGPoint(x: 28, y: 22), font: .systemFont(ofSize: 14, weight: .semibold), color: .black)
 
-            let card = CGRect(x: 30, y: 45, width: 250, height: 250)
-            NSColor.white.setFill()
-            NSBezierPath(roundedRect: card, xRadius: 18, yRadius: 18).fill()
-
-            context.saveGState()
-            context.translateBy(x: card.midX - 72, y: card.midY - 74)
-            context.scaleBy(x: 8, y: 8)
-            NSColor(calibratedWhite: 0.12, alpha: 1).setFill()
-            MenuBarIcon.draw(in: context)
-            context.restoreGState()
-
-            drawText(
-                "18 × 18 pt 单色模板",
-                at: CGPoint(x: card.minX + 17, y: card.maxY - 27),
-                font: NSFont.systemFont(ofSize: 11, weight: .medium),
-                color: NSColor(calibratedWhite: 0.55, alpha: 1)
-            )
-            drawText(
-                "菜单栏图标",
-                at: CGPoint(x: card.minX, y: card.minY - 24),
-                font: NSFont.systemFont(ofSize: 15, weight: .semibold),
-                color: NSColor(calibratedWhite: 0.16, alpha: 1)
-            )
-
-            let bars: [(CGRect, NSColor, NSColor, String)] = [
-                (
-                    CGRect(x: 318, y: 68, width: 272, height: 30),
-                    NSColor(calibratedWhite: 0.99, alpha: 1),
-                    NSColor(calibratedWhite: 0.12, alpha: 1),
-                    "浅色菜单栏"
-                ),
-                (
-                    CGRect(x: 318, y: 134, width: 272, height: 30),
-                    NSColor(calibratedRed: 0.48, green: 0.67, blue: 0.89, alpha: 1),
-                    NSColor.white,
-                    "高亮菜单栏"
-                ),
-            ]
-
-            for (rect, fill, textColor, label) in bars {
-                NSColor.black.withAlphaComponent(0.05).setFill()
-                NSBezierPath(roundedRect: rect.offsetBy(dx: 0, dy: 2), xRadius: 8, yRadius: 8).fill()
-                fill.setFill()
-                NSBezierPath(roundedRect: rect, xRadius: 8, yRadius: 8).fill()
-                NSColor.black.withAlphaComponent(0.08).setStroke()
-                let border = NSBezierPath(roundedRect: rect, xRadius: 8, yRadius: 8)
-                border.lineWidth = 1
-                border.stroke()
-
-                // 模板图按菜单栏前景色渲染：高亮菜单栏是浅色，普通栏是深色
-                textColor.setFill()
+            for (index, theme) in [InterfaceTheme.viewfinder, .crosshair, .stack].enumerated() {
+                let baseY: CGFloat = 64 + CGFloat(index) * 130
+                let card = CGRect(x: 28, y: baseY, width: 120, height: 112)
+                NSColor.white.setFill()
+                NSBezierPath(roundedRect: card, xRadius: 14, yRadius: 14).fill()
                 context.saveGState()
-                context.translateBy(x: rect.minX + 21, y: rect.minY + 6)
-                MenuBarIcon.draw(in: context)
+                context.translateBy(x: card.midX - 36, y: card.minY + 20)
+                context.scaleBy(x: 4, y: 4)
+                NSColor(calibratedWhite: 0.12, alpha: 1).set()
+                MenuBarIcon.draw(in: context, theme: theme)
                 context.restoreGState()
+                drawText(theme.title, at: CGPoint(x: card.maxX + 16, y: baseY + 8), font: .systemFont(ofSize: 12, weight: .medium), color: .darkGray)
 
-                drawText(
-                    "10:09  Sun Oct 25",
-                    at: CGPoint(x: rect.maxX - 117, y: rect.minY + 8),
-                    font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular),
-                    color: textColor
-                )
-                drawText(
-                    label,
-                    at: CGPoint(x: rect.minX, y: rect.maxY + 8),
-                    font: NSFont.systemFont(ofSize: 10.5, weight: .regular),
-                    color: NSColor(calibratedWhite: 0.45, alpha: 1)
-                )
+                let bars: [(CGFloat, NSColor, NSColor)] = [
+                    (baseY + 32, NSColor.white, NSColor.black),
+                    (baseY + 68, NSColor(calibratedRed: 0.48, green: 0.67, blue: 0.89, alpha: 1), NSColor.white),
+                ]
+                for (barY, fill, fg) in bars {
+                    let bar = CGRect(x: card.maxX + 16, y: barY, width: 330, height: 28)
+                    fill.setFill()
+                    NSBezierPath(roundedRect: bar, xRadius: 6, yRadius: 6).fill()
+                    fg.set()
+                    context.saveGState()
+                    context.translateBy(x: bar.minX + 12, y: bar.minY + 5)
+                    MenuBarIcon.draw(in: context, theme: theme)
+                    context.restoreGState()
+                    drawText("20:05", at: CGPoint(x: bar.maxX - 44, y: bar.minY + 7), font: .monospacedDigitSystemFont(ofSize: 10, weight: .regular), color: fg)
+                }
+
+                // 右侧应用图标预览（同一套标记几何）
+                if let icon = renderAppIcon(pixels: 128, theme: theme) {
+                    let iconRect = CGRect(x: 560, y: baseY, width: 96, height: 96)
+                    AnnotationRenderer.drawImageTopLeft(icon, in: iconRect, in: context)
+                }
             }
-
-            drawText(
-                "模板图标自动适配浅色、深色和高亮菜单栏",
-                at: CGPoint(x: 318, y: 252),
-                font: NSFont.systemFont(ofSize: 11, weight: .regular),
-                color: NSColor(calibratedWhite: 0.42, alpha: 1)
-            )
-            drawText(
-                "2×2 四块标记：上排竖长方块、下排斜切三角，所有顶点统一小圆角",
-                at: CGPoint(x: 318, y: 274),
-                font: NSFont.systemFont(ofSize: 11, weight: .regular),
-                color: NSColor(calibratedWhite: 0.42, alpha: 1)
-            )
         }) else { return }
         try write(image, name: "11-menubar-icon.png", to: directory, outputs: &outputs)
+    }
+
+    @MainActor
+    private static func renderInterfaceThemes(directory: URL, outputs: inout [URL]) throws {
+        let originalTheme = AppSettings.shared.interfaceTheme
+        defer { AppSettings.shared.interfaceTheme = originalTheme }
+
+        var toolbarImages: [(theme: InterfaceTheme, image: CGImage, size: CGSize)] = []
+        for theme in [InterfaceTheme.viewfinder, .crosshair, .stack] {
+            AppSettings.shared.interfaceTheme = theme
+            for tool in [Tool.mosaic, Tool.pen] {
+                let toolbar = EditorToolbarView()
+                toolbar.update(
+                    tool: tool,
+                    color: .red,
+                    lineWidth: 4,
+                    fontSize: 20,
+                    showsTextOptions: false,
+                    isTextEditing: false,
+                    canUndo: true,
+                    canRedo: false,
+                    showsMosaicOptions: tool == .mosaic,
+                    mosaicMode: tool == .mosaic && theme == .crosshair ? .doodle : .pixel,
+                    mosaicLineWidth: 8
+                )
+                toolbar.frame = NSRect(origin: .zero, size: toolbar.intrinsicContentSize)
+                let window = NSWindow(contentRect: toolbar.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                let container = NSView(frame: toolbar.frame)
+                container.appearance = NSAppearance(named: .darkAqua)
+                container.addSubview(toolbar)
+                window.contentView = container
+                container.layoutSubtreeIfNeeded()
+                if let image = cache(view: container) {
+                    toolbarImages.append((theme, image, container.bounds.size))
+                }
+                window.close()
+            }
+        }
+        AppSettings.shared.interfaceTheme = originalTheme
+
+        let menuA = sampleMenuPanel(theme: .viewfinder)
+        menuA.highlightRow(matchingTitle: "截图")
+        let menuC = sampleMenuPanel(theme: .stack)
+        menuC.highlightRow(matchingTitle: "截图")
+
+        let panelAImage = cache(view: menuA)
+        let panelCImage = cache(view: menuC)
+
+        let canvasSize = CGSize(width: 1420, height: 980)
+        guard let image = OffscreenRenderer.render(size: canvasSize, scale: 2, draw: { context in
+            NSColor(calibratedWhite: 0.93, alpha: 1).setFill()
+            CGRect(origin: .zero, size: canvasSize).fill()
+
+            for (index, theme) in [InterfaceTheme.viewfinder, .crosshair, .stack].enumerated() {
+                let blockY: CGFloat = 24 + CGFloat(index) * 316
+                drawText(theme.title, at: CGPoint(x: 28, y: blockY), font: .systemFont(ofSize: 15, weight: .semibold), color: NSColor(calibratedWhite: 0.1, alpha: 1))
+                // 状态栏浅/深两态小条
+                let lightBar = CGRect(x: 28, y: blockY + 30, width: 220, height: 26)
+                NSColor.white.setFill()
+                NSBezierPath(roundedRect: lightBar, xRadius: 6, yRadius: 6).fill()
+                context.saveGState()
+                context.translateBy(x: lightBar.minX + 12, y: lightBar.minY + 4)
+                NSColor.black.set()
+                MenuBarIcon.draw(in: context, theme: theme)
+                context.restoreGState()
+
+                let pair = toolbarImages.filter { $0.theme == theme }
+                for (row, item) in pair.enumerated() {
+                    let rect = CGRect(x: 28, y: blockY + 66 + CGFloat(row) * 100, width: item.size.width, height: item.size.height)
+                    AnnotationRenderer.drawImageTopLeft(item.image, in: rect, in: context)
+                }
+            }
+
+            if let panelAImage {
+                drawText("方案 A 下拉菜单", at: CGPoint(x: 720, y: 24), font: .systemFont(ofSize: 14, weight: .semibold), color: NSColor(calibratedWhite: 0.1, alpha: 1))
+                let size = CGSize(width: menuA.bounds.width, height: menuA.bounds.height)
+                AnnotationRenderer.drawImageTopLeft(panelAImage, in: CGRect(origin: CGPoint(x: 720, y: 50), size: size), in: context)
+            }
+            if let panelCImage {
+                drawText("方案 C 下拉菜单", at: CGPoint(x: 1060, y: 24), font: .systemFont(ofSize: 14, weight: .semibold), color: NSColor(calibratedWhite: 0.1, alpha: 1))
+                let size = CGSize(width: menuC.bounds.width, height: menuC.bounds.height)
+                AnnotationRenderer.drawImageTopLeft(panelCImage, in: CGRect(origin: CGPoint(x: 1060, y: 50), size: size), in: context)
+            }
+            drawText("方案 B 使用原生 NSMenu（系统蓝选中），图标统一 medium 字重", at: CGPoint(x: 720, y: 940), font: .systemFont(ofSize: 11.5, weight: .regular), color: .darkGray)
+        }) else { return }
+        try write(image, name: "13-interface-themes.png", to: directory, outputs: &outputs)
+    }
+
+    @MainActor
+    private static func preferencesFullUsageView() -> CGImage? {
+        let controller = PreferencesWindowController(settings: AppSettings.shared, onHotkeysChanged: { [] })
+        guard let document = controller.pageDocumentViewForSnapshot(pageIndex: 3),
+              let docImage = cache(view: document) else { return nil }
+        let size = document.bounds.size
+        return OffscreenRenderer.render(size: size, scale: 2, draw: { context in
+            NSColor(srgbRed: 0.961, green: 0.965, blue: 0.973, alpha: 1).setFill()
+            CGRect(origin: .zero, size: size).fill()
+            AnnotationRenderer.drawImageTopLeft(docImage, in: CGRect(origin: .zero, size: size), in: context)
+        })
+    }
+
+    @MainActor
+    private static func sampleMenuPanel(theme: InterfaceTheme) -> StatusMenuPanelView {
+        let sections = [
+            StatusMenuSectionModel(title: theme == .stack ? "常用" : "截图与取色", items: [
+                StatusMenuItemModel(id: "capture", title: "截图", symbol: "viewfinder", shortcut: "F1"),
+                StatusMenuItemModel(id: "fullscreen", title: "全屏截图", symbol: "rectangle.dashed", shortcut: "⌥F1"),
+                StatusMenuItemModel(id: "picker", title: "取色器", symbol: "eyedropper"),
+                StatusMenuItemModel(id: "delay", title: "截图倒计时", symbol: "timer", submenuKey: "delay"),
+            ]),
+            StatusMenuSectionModel(title: "贴图", items: [
+                StatusMenuItemModel(id: "pin", title: "贴图剪贴板", symbol: "pin", shortcut: "F3"),
+                StatusMenuItemModel(id: "pins", title: "贴图管理", symbol: "square.stack", submenuKey: "pins"),
+            ]),
+            StatusMenuSectionModel(title: "其他", items: [
+                StatusMenuItemModel(id: "history", title: "历史记录…", symbol: "clock.arrow.circlepath"),
+                StatusMenuItemModel(id: "prefs", title: "设置…", symbol: "gearshape", shortcut: "⌘,"),
+                StatusMenuItemModel(id: "about", title: "关于 MyPaste", symbol: "info.circle"),
+            ]),
+        ]
+        let submenus: [String: [StatusMenuItemModel]] = [
+            "delay": [
+                StatusMenuItemModel(id: "d0", title: "立即", symbol: "", isChecked: true, isSubItem: true),
+                StatusMenuItemModel(id: "d3", title: "3 秒", symbol: "", isSubItem: true),
+                StatusMenuItemModel(id: "d5", title: "5 秒", symbol: "", isSubItem: true),
+            ],
+        ]
+        let panel = StatusMenuPanelView(
+            theme: theme, sections: sections, submenus: submenus,
+            footerStatusTitle: "屏幕录制权限：已开启", footerStatusOK: true,
+            footerStatusAction: {},
+            warningTitle: "快捷键不可用：截图 F1、贴图 F3、全屏截图 ⌥F1",
+            warningAction: {},
+            headerShortcutText: "F1 截图 · F3 贴图"
+        )
+        return panel
     }
 
     @MainActor
@@ -425,73 +520,12 @@ public enum DebugSnapshots {
     }
 
     /// 按目标像素数直接矢量绘制，不做位图缩放：小尺寸边缘同样锐利。
-    static func renderAppIcon(pixels: Int) -> CGImage? {
+    static func renderAppIcon(pixels: Int, theme: InterfaceTheme = .viewfinder) -> CGImage? {
         let canvas: CGFloat = 1024
         let scale = CGFloat(pixels) / canvas
         return OffscreenRenderer.render(size: CGSize(width: canvas, height: canvas), scale: scale) { context in
-            drawAppIcon(in: context, canvas: canvas)
+            MenuBarIcon.drawAppIconBody(in: context, canvas: canvas, theme: theme)
         }
-    }
-
-    private static func drawAppIcon(in context: CGContext, canvas: CGFloat) {
-        // macOS 图标网格：1024 画布里 824 的圆角方块，四周留白由系统统一处理
-        let inset = canvas * 0.0977
-        let body = NSRect(x: inset, y: inset, width: canvas - inset * 2, height: canvas - inset * 2)
-        let radius = body.width * 0.225
-
-        context.saveGState()
-        context.setShadow(
-            offset: CGSize(width: 0, height: canvas * 0.012),
-            blur: canvas * 0.028,
-            color: NSColor.black.withAlphaComponent(0.32).cgColor
-        )
-        NSColor.black.setFill()
-        NSBezierPath(roundedRect: body, xRadius: radius, yRadius: radius).fill()
-        context.restoreGState()
-
-        let bodyPath = NSBezierPath(roundedRect: body, xRadius: radius, yRadius: radius)
-        NSGraphicsContext.saveGraphicsState()
-        bodyPath.addClip()
-        // 深青 → 墨色渐变：与应用内主题强调色（#0B6E69）同源，冷色底 + 冷白标记，
-        // 和截图覆盖层的近黑浮层是同一套语言
-        NSGradient(colors: [
-            NSColor(srgbRed: 0.086, green: 0.318, blue: 0.349, alpha: 1),
-            NSColor(srgbRed: 0.055, green: 0.243, blue: 0.278, alpha: 1),
-            NSColor(srgbRed: 0.031, green: 0.145, blue: 0.180, alpha: 1),
-        ])?.draw(
-            from: CGPoint(x: body.minX, y: body.minY),
-            to: CGPoint(x: body.maxX, y: body.maxY),
-            options: []
-        )
-        // 顶部高光：显式给起点 / 终点，翻转坐标系下角度方向不直观，容易画反成硬边
-        NSGradient(colors: [
-            NSColor.white.withAlphaComponent(0.2),
-            NSColor.white.withAlphaComponent(0),
-        ])?.draw(
-            from: CGPoint(x: body.midX, y: body.minY),
-            to: CGPoint(x: body.midX, y: body.minY + body.height * 0.62),
-            options: []
-        )
-        NSGraphicsContext.restoreGraphicsState()
-
-        NSColor.white.withAlphaComponent(0.24).setStroke()
-        let border = NSBezierPath(
-            roundedRect: body.insetBy(dx: 1, dy: 1),
-            xRadius: radius - 1,
-            yRadius: radius - 1
-        )
-        border.lineWidth = 2
-        border.stroke()
-
-        // 四块标记：MenuBarIcon 的 18pt 画布里可见部分是 12.6 × 15.4pt（竖长，高宽比 1.25），
-        // 换算后让标记高度约占图标方块的 59%、宽度约占 48%
-        let markSide = body.width * 0.69
-        context.saveGState()
-        context.translateBy(x: body.midX - markSide / 2, y: body.midY - markSide / 2)
-        context.scaleBy(x: markSide / MenuBarIcon.size.width, y: markSide / MenuBarIcon.size.height)
-        NSColor(srgbRed: 0.953, green: 0.973, blue: 0.988, alpha: 1).setFill()
-        MenuBarIcon.draw(in: context)
-        context.restoreGState()
     }
 
     // MARK: - Rendering helpers

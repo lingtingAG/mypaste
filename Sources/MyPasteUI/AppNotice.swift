@@ -7,7 +7,7 @@ import AppKit
 /// 层级高于截图覆盖窗（.screenSaver），且不吞掉覆盖窗上的鼠标事件。
 @MainActor
 public enum AppNotice {
-    private static var panel: NSPanel?
+    static var panel: NSPanel?
     private static var dismissWorkItem: DispatchWorkItem?
     private static var lastSignature: String?
     private static var lastShownAt = Date.distantPast
@@ -26,9 +26,6 @@ public enum AppNotice {
         guard dedupe else { return false }
         return lastSignature == signature && now.timeIntervalSince(lastShownAt) < repeatInterval
     }
-
-    /// 测试用：当前提示条面板（只读，不影响生产行为）
-    internal static var panelForTesting: NSPanel? { panel }
 
     public static func show(title: String, detail: String? = nil, duration: TimeInterval = 4.5, dedupe: Bool = true) {
         let signature = title + "\n" + (detail ?? "")

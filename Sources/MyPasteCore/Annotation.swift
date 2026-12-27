@@ -234,17 +234,21 @@ public struct Annotation: Identifiable, Equatable, Sendable {
     public var kind: AnnotationKind
     public var color: RGBAColor
     public var lineWidth: CGFloat
+    /// 仅对 `.mosaic` 有意义：像素马赛克采样底图，彩色涂鸦用 `color` 实心涂抹。
+    public var mosaicMode: MosaicMode
 
     public init(
         id: UUID = UUID(),
         kind: AnnotationKind,
         color: RGBAColor = .red,
-        lineWidth: CGFloat = 4
+        lineWidth: CGFloat = 4,
+        mosaicMode: MosaicMode = .pixel
     ) {
         self.id = id
         self.kind = kind
         self.color = color
         self.lineWidth = lineWidth
+        self.mosaicMode = mosaicMode
     }
 
     /// 三种包围盒只在 `geometry` 里算一次：
@@ -303,8 +307,13 @@ public struct Annotation: Identifiable, Equatable, Sendable {
         max(11, 7 + lineWidth * 2.1)
     }
 
+    /// 马赛克 4 档笔刷对应的 `lineWidth` 存储值（细 / 中 / 粗 / 特粗）。
+    public static let mosaicLineWidthPresets: [CGFloat] = [5, 8, 12, 16]
+
+    /// 实际笔刷直径（pt）：四档预设精确映射为 20 / 32 / 48 / 64 pt；
+    /// 渲染、命中、几何外扩与工具栏数值标签共用这一个口径。
     public static func mosaicBrushWidth(lineWidth: CGFloat) -> CGFloat {
-        max(14, lineWidth * 4.5)
+        max(20, lineWidth * 4)
     }
 
     /// 渲染与命中共用平滑后的笔迹；转弯处的控制点不一定落在笔迹上。

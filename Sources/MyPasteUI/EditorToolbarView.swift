@@ -5,6 +5,7 @@ public enum EditorToolbarAction {
     case selectTool(Tool)
     case selectColor(RGBAColor)
     case selectLineWidth(CGFloat)
+    case selectMosaicMode(MosaicMode)
     case selectFontSize(CGFloat)
     case undo
     case redo
@@ -19,6 +20,10 @@ public protocol EditorToolbarDelegate: AnyObject {
 }
 
 final class ToolbarButton: NSButton {
+    /// 胶囊文字按钮（如「复制」）专用：文字颜色随选中 / 主题自动维护。
+    var labelText: String?
+    var theme: InterfaceTheme
+
     var isSelectedState = false {
         didSet { updateBackground() }
     }
@@ -38,39 +43,60 @@ final class ToolbarButton: NSButton {
     private var isHovering = false {
         didSet { updateBackground() }
     }
-    /// 测试用：驱动悬停态，验证悬停不会重写提示描边
-    var isHoveringForTesting: Bool {
-        get { isHovering }
-        set { isHovering = newValue }
-    }
-    /// 最近一次已写入图层的引导描边状态：只有它真的翻转时才改 `borderWidth`
-    private var appliedHintState = false
     private var trackingAreaRef: NSTrackingArea?
 
-    init(symbolNames: [String], tooltip: String, accessibilityLabel: String) {
-        super.init(frame: NSRect(x: 0, y: 0, width: 27, height: 26))
+    init(
+        symbolNames: [String],
+        tooltip: String,
+        accessibilityLabel: String,
+        theme: InterfaceTheme = AppSettings.shared.interfaceTheme,
+        labelText: String? = nil
+    ) {
+        self.theme = theme
+        self.labelText = labelText
+        let spec = Self.spec(for: theme, hasLabel: labelText != nil)
+        super.init(frame: NSRect(x: 0, y: 0, width: spec.width, height: spec.height))
         isBordered = false
         bezelStyle = .regularSquare
-        imagePosition = .imageOnly
+        imagePosition = labelText == nil ? .imageOnly : .imageLeft
         imageScaling = .scaleProportionallyDown
         setButtonType(.momentaryChange)
         refusesFirstResponder = true
-        // 显式清空标题：图像缺失时 AppKit 会改画按钮标题（系统本地化名称），
-        // 工具栏上会冒出「格式」这类与功能无关的字样
-        title = ""
         self.toolTip = tooltip
         setAccessibilityLabel(accessibilityLabel)
-        contentTintColor = .white
-        let image = Self.symbol(names: symbolNames, pointSize: 13, weight: .medium)
+        let image = Self.symbol(names: symbolNames, pointSize: spec.pointSize, weight: .medium)
         self.image = image
+        if let labelText {
+            font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
+            attributedTitle = NSAttributedString(
+                string: " \(labelText)",
+                attributes: [.font: font!, .foregroundColor: NSColor.white]
+            )
+        } else {
+            // 显式清空标题：图像缺失时 AppKit 会改画按钮标题（系统本地化名称），
+            // 工具栏上会冒出「格式」这类与功能无关的字样
+            title = ""
+        }
         wantsLayer = true
-        layer?.cornerRadius = 5
+        layer?.cornerRadius = spec.cornerRadius
         translatesAutoresizingMaskIntoConstraints = false
-        widthAnchor.constraint(equalToConstant: 27).isActive = true
-        heightAnchor.constraint(equalToConstant: 26).isActive = true
+        widthAnchor.constraint(equalToConstant: spec.width).isActive = true
+        heightAnchor.constraint(equalToConstant: spec.height).isActive = true
+        updateBackground()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    static func spec(for theme: InterfaceTheme, hasLabel: Bool) -> (width: CGFloat, height: CGFloat, cornerRadius: CGFloat, pointSize: CGFloat) {
+        switch theme {
+        case .viewfinder:
+            return hasLabel ? (62, 28, 7, 13) : (30, 28, 7, 13.5)
+        case .crosshair:
+            return hasLabel ? (62, 28, 14, 13) : (28, 28, 8, 13)
+        case .stack:
+            return hasLabel ? (66, 30, 15, 13) : (28, 28, 12, 13)
+        }
+    }
 
     static func symbol(names: [String], pointSize: CGFloat, weight: NSFont.Weight) -> NSImage? {
         let configuration = NSImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
@@ -104,22 +130,35 @@ final class ToolbarButton: NSButton {
     }
 
     /// 底色（强调 / 选中 / 悬停 / 默认）走 `layer.backgroundColor`，并用 `CATransaction` 做过渡。
-    ///
-    /// 只对真正变化的颜色做动画：目标色与当前色相同时直接跳过，
-    /// 否则每次状态刷新都会触发一次无谓的隐式动画。
     func updateBackground() {
         guard let layer else { return }
         let target: CGColor
+        let fg: NSColor
         if isAccent {
-            target = NSColor.controlAccentColor.withAlphaComponent(isHovering ? 0.95 : 0.85).cgColor
+            if theme == .crosshair {
+                target = (isHovering ? NSColor.white.withAlphaComponent(0.14) : NSColor.clear).cgColor
+            } else {
+                target = UITheme.brandAccent.withAlphaComponent(isHovering ? 0.95 : 1).cgColor
+            }
+            fg = NSColor.white
         } else if isSelectedState {
             target = UITheme.selectedFill.cgColor
+            fg = theme == .crosshair ? UITheme.brandAccent : NSColor.white
         } else if isHovering {
             target = UITheme.hoverFill.cgColor
+            fg = NSColor.white
         } else {
             target = NSColor.clear.cgColor
+            fg = NSColor.white.withAlphaComponent(0.92)
         }
         updateHintStroke(on: layer)
+        contentTintColor = fg
+        if let labelText {
+            attributedTitle = NSAttributedString(
+                string: " \(labelText)",
+                attributes: [.font: NSFont.systemFont(ofSize: 11.5, weight: .semibold), .foregroundColor: fg]
+            )
+        }
         guard let current = layer.backgroundColor else {
             // 首次赋值没有起点色，直接落值（否则会从黑色淡入）
             layer.backgroundColor = target
@@ -133,21 +172,27 @@ final class ToolbarButton: NSButton {
         CATransaction.commit()
     }
 
-    /// 引导描边：只在**提示状态真正翻转**时写 `layer.borderWidth`。
-    ///
-    /// `borderWidth` 变化不可 GPU 合成、且会触发布局，所以既不能拿来做动画，
-    /// 也不能每次状态刷新都重写（悬停进出都会写一次 = 每次都触发布局）。
-    /// 保持在图层上（而不是挪进 `draw(_:)` 自绘）是为了让绘制结果与既有版本逐像素一致。
+    /// 描边只在宽度或颜色真的变化时才写图层（提示描边用强调色；方案 B 的强调按钮用白描边）。
     private func updateHintStroke(on layer: CALayer) {
-        guard appliedHintState != isHinted else { return }
-        appliedHintState = isHinted
-        layer.borderWidth = isHinted ? 1 : 0
-        layer.borderColor = isHinted ? NSColor.controlAccentColor.withAlphaComponent(0.9).cgColor : nil
+        let wantsHint = isHinted
+        let wantsOutline = isAccent && theme == .crosshair
+        let targetWidth: CGFloat = wantsHint ? 1 : (wantsOutline ? 1.2 : 0)
+        let targetColor = strokeColor(wantsHint: wantsHint)?.cgColor
+        if layer.borderWidth != targetWidth { layer.borderWidth = targetWidth }
+        if layer.borderColor != targetColor { layer.borderColor = targetColor }
+    }
+
+    private func strokeColor(wantsHint: Bool) -> NSColor? {
+        if wantsHint {
+            return NSColor.controlAccentColor.withAlphaComponent(0.9)
+        }
+        if isAccent, theme == .crosshair {
+            return NSColor.white.withAlphaComponent(0.85)
+        }
+        return nil
     }
 
     /// 可用态（撤销 / 重做）的透明度过渡。
-    ///
-    /// 动 `layer.opacity` 而不是 `alphaValue`：后者会改变 NSButton 自身的绘制路径。
     func setEnabledOpacity(_ value: CGFloat) {
         guard let layer else { return }
         let target = Float(value)
@@ -233,8 +278,9 @@ private final class WidthDotButton: NSButton {
     }
     private var trackingAreaRef: NSTrackingArea?
 
-    init(width: CGFloat) {
+    init(width: CGFloat, theme: InterfaceTheme = AppSettings.shared.interfaceTheme) {
         self.lineWidth = width
+        self.theme = theme
         super.init(frame: NSRect(x: 0, y: 0, width: 21, height: 22))
         isBordered = false
         title = ""
@@ -246,12 +292,15 @@ private final class WidthDotButton: NSButton {
         heightAnchor.constraint(equalToConstant: 22).isActive = true
     }
 
+    private let theme: InterfaceTheme
+
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override func draw(_ dirtyRect: NSRect) {
         if isSelectedState || isHovering {
-            NSColor.white.withAlphaComponent(isSelectedState ? 0.2 : 0.09).setFill()
-            NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 2), xRadius: 4, yRadius: 4).fill()
+            let fill: NSColor = isSelectedState ? UITheme.selectedFill : NSColor.white.withAlphaComponent(0.12)
+            fill.setFill()
+            NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 2), xRadius: 5, yRadius: 5).fill()
         }
         let height = min(8, max(2, lineWidth))
         let dot = NSRect(
@@ -260,7 +309,8 @@ private final class WidthDotButton: NSButton {
             width: 12,
             height: height
         )
-        NSColor.white.withAlphaComponent(0.9).setFill()
+        let fg: NSColor = (isSelectedState && theme == .crosshair) ? UITheme.brandAccent : .white
+        fg.withAlphaComponent(0.92).setFill()
         NSBezierPath(roundedRect: dot, xRadius: height / 2, yRadius: height / 2).fill()
     }
 
@@ -273,6 +323,154 @@ private final class WidthDotButton: NSButton {
     override func mouseEntered(with event: NSEvent) { isHovering = true }
     override func mouseExited(with event: NSEvent) { isHovering = false }
     override func resetCursorRects() { addCursorRect(bounds, cursor: .arrow) }
+}
+
+/// 马赛克笔刷粗细圆点：圆点直径按真实笔刷直径比例放大，右侧另有数值标签。
+private final class MosaicBrushDotButton: NSButton {
+    let lineWidth: CGFloat
+    let dotDiameter: CGFloat
+    let theme: InterfaceTheme
+    var isSelectedState = false { didSet { needsDisplay = true } }
+    private var isHovering = false { didSet { needsDisplay = true } }
+    private var trackingAreaRef: NSTrackingArea?
+
+    init(lineWidth: CGFloat, theme: InterfaceTheme) {
+        self.lineWidth = lineWidth
+        let brush = Annotation.mosaicBrushWidth(lineWidth: lineWidth)
+        self.dotDiameter = (brush / 3.6).rounded()
+        self.theme = theme
+        super.init(frame: NSRect(x: 0, y: 0, width: 28, height: 26))
+        isBordered = false
+        title = ""
+        refusesFirstResponder = true
+        let diameter = Int(brush.rounded())
+        toolTip = "笔刷粗细 \(diameter) pt"
+        setAccessibilityLabel("马赛克笔刷 \(diameter) pt")
+        translatesAutoresizingMaskIntoConstraints = false
+        widthAnchor.constraint(equalToConstant: 28).isActive = true
+        heightAnchor.constraint(equalToConstant: 26).isActive = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if isSelectedState || isHovering {
+            let fill: NSColor = isSelectedState ? UITheme.selectedFill : NSColor.white.withAlphaComponent(0.1)
+            fill.setFill()
+            NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 7, yRadius: 7).fill()
+        }
+        let fg: NSColor = (isSelectedState && theme == .crosshair) ? UITheme.brandAccent : .white
+        fg.setFill()
+        let d = dotDiameter
+        NSBezierPath(ovalIn: NSRect(x: (bounds.width - d) / 2, y: (bounds.height - d) / 2, width: d, height: d)).fill()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingAreaRef { removeTrackingArea(trackingAreaRef) }
+        trackingAreaRef = HoverTracking.install(on: self)
+    }
+
+    override func mouseEntered(with event: NSEvent) { isHovering = true }
+    override func mouseExited(with event: NSEvent) { isHovering = false }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .arrow) }
+}
+
+/// 马赛克模式分段开关：像素马赛克 | 彩色涂鸦。
+final class MosaicModeSegmentView: NSView {
+    var onSelect: ((MosaicMode) -> Void)?
+    private(set) var selectedMode: MosaicMode
+    private var hoverIndex = -1
+    private var trackingAreaRef: NSTrackingArea?
+    private let theme: InterfaceTheme
+
+    override var isFlipped: Bool { true }
+
+    init(selectedMode: MosaicMode, theme: InterfaceTheme) {
+        self.selectedMode = selectedMode
+        self.theme = theme
+        super.init(frame: NSRect(x: 0, y: 0, width: 184, height: 28))
+        wantsLayer = true
+        translatesAutoresizingMaskIntoConstraints = false
+        widthAnchor.constraint(equalToConstant: 184).isActive = true
+        heightAnchor.constraint(equalToConstant: 28).isActive = true
+        setAccessibilityLabel("马赛克模式")
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// 当前分段选中项文字色（方案 A/C 为白，方案 B 为深青，与 selectedFill 配套）；绘制直接使用它。
+    var selectedLabelColor: NSColor {
+        theme == .crosshair ? UITheme.brandAccent : NSColor.white
+    }
+
+    func update(mode: MosaicMode) {
+        guard selectedMode != mode else { return }
+        selectedMode = mode
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.white.withAlphaComponent(0.08).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
+        let half = (bounds.width - 8) / 2
+        for (index, mode) in [MosaicMode.pixel, MosaicMode.doodle].enumerated() {
+            let segRect = NSRect(x: 3 + CGFloat(index) * (half + 2), y: 3, width: half, height: bounds.height - 6)
+            let isSelected = selectedMode == mode
+            if isSelected {
+                UITheme.selectedFill.setFill()
+                NSBezierPath(roundedRect: segRect, xRadius: 6, yRadius: 6).fill()
+            } else if hoverIndex == index {
+                NSColor.white.withAlphaComponent(0.08).setFill()
+                NSBezierPath(roundedRect: segRect, xRadius: 6, yRadius: 6).fill()
+            }
+            let fg: NSColor
+            if isSelected {
+                fg = selectedLabelColor
+            } else {
+                fg = NSColor.white.withAlphaComponent(0.76)
+            }
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 11.5, weight: isSelected ? .semibold : .regular),
+                .foregroundColor: fg,
+            ]
+            let size = (mode.title as NSString).size(withAttributes: attributes)
+            (mode.title as NSString).draw(
+                at: CGPoint(x: segRect.midX - size.width / 2, y: segRect.midY - size.height / 2),
+                withAttributes: attributes
+            )
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let local = convert(event.locationInWindow, from: nil)
+        let next: MosaicMode = local.x < bounds.midX ? .pixel : .doodle
+        guard next != selectedMode else { return }
+        selectedMode = next
+        needsDisplay = true
+        onSelect?(next)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingAreaRef { removeTrackingArea(trackingAreaRef) }
+        trackingAreaRef = HoverTracking.install(on: self)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let local = convert(event.locationInWindow, from: nil)
+        let next = local.x < bounds.midX ? 0 : 1
+        guard next != hoverIndex else { return }
+        hoverIndex = next
+        needsDisplay = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hoverIndex = -1
+        needsDisplay = true
+    }
+
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
 }
 
 private final class FontSizeButton: NSButton {
@@ -387,13 +585,39 @@ private final class FontSizeButton: NSButton {
 }
 
 private final class ToolbarSeparator: NSView {
-    init() {
-        super.init(frame: NSRect(x: 0, y: 0, width: 1, height: 18))
+    init(height: CGFloat = 18) {
+        super.init(frame: NSRect(x: 0, y: 0, width: 1, height: height))
         wantsLayer = true
         layer?.backgroundColor = UITheme.panelSeparator.cgColor
         translatesAutoresizingMaskIntoConstraints = false
         widthAnchor.constraint(equalToConstant: 1).isActive = true
-        heightAnchor.constraint(equalToConstant: 18).isActive = true
+        heightAnchor.constraint(equalToConstant: height).isActive = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+}
+
+/// 方案 C 的分段胶囊舱：把一组工具按钮包在略亮的圆角底面里。
+private final class ToolbarPodView: NSView {
+    init(buttons: [NSView]) {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 15
+        layer?.backgroundColor = NSColor.white.withAlphaComponent(0.07).cgColor
+        translatesAutoresizingMaskIntoConstraints = false
+        let stack = NSStackView(views: buttons)
+        stack.orientation = .horizontal
+        stack.alignment = .centerY
+        stack.spacing = 2
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
+            heightAnchor.constraint(equalToConstant: 32),
+        ])
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -402,60 +626,44 @@ private final class ToolbarSeparator: NSView {
 public final class EditorToolbarView: NSView {
     public weak var delegate: EditorToolbarDelegate?
 
-    private let toolButtons: [Tool: ToolbarButton]
-    private let colorButtons: [ColorSwatchButton]
-    private let widthButtons: [WidthDotButton]
-    private let undoButton: ToolbarButton
-    private let redoButton: ToolbarButton
-    private let fontSizeButton: FontSizeButton
-    private let drawOptionsStack = NSStackView()
-    private let textOptionsStack = NSStackView()
-    // 内容栈：用于按实际内容算面板高度（写死高度会让按钮溢出面板）
+    private var toolButtons: [Tool: ToolbarButton] = [:]
+    private var colorButtons: [ColorSwatchButton] = []
+    private var widthButtons: [WidthDotButton] = []
+    private var mosaicWidthButtons: [MosaicBrushDotButton] = []
+    private var undoButton: ToolbarButton!
+    private var redoButton: ToolbarButton!
+    private var fontSizeButton: FontSizeButton!
+    private var drawOptionsStack = NSStackView()
+    private var textOptionsStack = NSStackView()
+    private var mosaicOptionsStack = NSStackView()
+    private var mosaicSegment: MosaicModeSegmentView!
+    private var mosaicSizeLabel: NSTextField!
+    // 内容栈：用于按实际内容算面板尺寸（写死宽高会让按钮溢出面板或宽度不匹配）
     private var contentStack: NSStackView?
     private var contentHeight: CGFloat = 72
+    private var contentWidth: CGFloat = 544
+    private var appliedTheme: InterfaceTheme
+    private var settingsObserver: NSObjectProtocol?
 
     private static let tools: [Tool] = [
         .move, .rectangle, .ellipse, .arrow, .pen, .marker, .text, .mosaic, .blur, .number, .eraser,
     ]
     private static let widths: [CGFloat] = [2, 3, 4, 6, 8, 12]
+    private static let mosaicWidths: [CGFloat] = Annotation.mosaicLineWidthPresets
 
     public override var isFlipped: Bool { true }
 
     public init() {
-        var builtToolButtons: [Tool: ToolbarButton] = [:]
-        for tool in Self.tools {
-            builtToolButtons[tool] = ToolbarButton(
-                symbolNames: Self.symbolNames(for: tool),
-                tooltip: "\(tool.title)\(Self.toolShortcutHint(for: tool))",
-                accessibilityLabel: tool.title
-            )
-        }
-        toolButtons = builtToolButtons
-        colorButtons = RGBAColor.palette.map { ColorSwatchButton(color: $0) }
-        widthButtons = Self.widths.map { WidthDotButton(width: $0) }
-        undoButton = ToolbarButton(
-            symbolNames: ["arrow.uturn.backward"],
-            tooltip: "撤销\(Self.shortcutHint(for: .undo))",
-            accessibilityLabel: "撤销"
-        )
-        redoButton = ToolbarButton(
-            symbolNames: ["arrow.uturn.forward"],
-            tooltip: "重做\(Self.shortcutHint(for: .redo))",
-            accessibilityLabel: "重做"
-        )
-        fontSizeButton = FontSizeButton(fontSize: AppSettings.shared.toolFontSize)
+        appliedTheme = AppSettings.shared.interfaceTheme
         super.init(frame: NSRect(x: 0, y: 0, width: 544, height: 72))
-
         appearance = NSAppearance(named: .darkAqua)
         wantsLayer = true
-        layer?.cornerRadius = UITheme.panelCornerRadius
         layer?.masksToBounds = false
-        // 面板投影：工具栏浮在截图内容之上，需要一层阴影才能和内容分离开
         if let layer {
             UITheme.applyPanelShadow(to: layer)
         }
         translatesAutoresizingMaskIntoConstraints = true
-        setupLayout()
+        buildLayout()
         update(
             tool: .move,
             color: AppSettings.shared.toolColor,
@@ -466,50 +674,75 @@ public final class EditorToolbarView: NSView {
             canUndo: false,
             canRedo: false
         )
+        settingsObserver = NotificationCenter.default.addObserver(
+            forName: .myPasteSettingsDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self, self.appliedTheme != AppSettings.shared.interfaceTheme else { return }
+            self.appliedTheme = AppSettings.shared.interfaceTheme
+            self.buildLayout()
+            self.update(
+                tool: self.lastState.tool,
+                color: self.lastState.color,
+                lineWidth: self.lastState.lineWidth,
+                fontSize: self.lastState.fontSize,
+                showsTextOptions: self.lastState.showsTextOptions,
+                isTextEditing: self.lastState.isTextEditing,
+                canUndo: self.lastState.canUndo,
+                canRedo: self.lastState.canRedo,
+                highlightsTextTool: self.lastState.highlightsTextTool,
+                showsMosaicOptions: self.lastState.showsMosaicOptions,
+                mosaicMode: self.lastState.mosaicMode,
+                mosaicLineWidth: self.lastState.mosaicLineWidth
+            )
+            let oldMidX = self.frame.midX
+            self.frame.size = self.intrinsicContentSize
+            self.frame.origin.x = oldMidX - self.frame.width / 2
+        }
+    }
+
+    deinit {
+        if let settingsObserver {
+            NotificationCenter.default.removeObserver(settingsObserver)
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    private struct UpdateState {
+        var tool: Tool = .move
+        var color: RGBAColor = AppSettings.shared.toolColor
+        var lineWidth: CGFloat = AppSettings.shared.toolLineWidth
+        var fontSize: CGFloat = AppSettings.shared.toolFontSize
+        var showsTextOptions = false
+        var isTextEditing = false
+        var canUndo = false
+        var canRedo = false
+        var highlightsTextTool = false
+        var showsMosaicOptions = false
+        var mosaicMode: MosaicMode = AppSettings.shared.mosaicMode
+        var mosaicLineWidth: CGFloat = AppSettings.shared.mosaicLineWidth
+    }
+    private var lastState = UpdateState()
+
     public override var intrinsicContentSize: NSSize {
-        NSSize(width: 544, height: contentHeight)
+        NSSize(width: contentWidth, height: contentHeight)
     }
-
-    /// 内容是否完全落在面板内（回归测试）：
-    /// 移除底部说明行后若面板高度写死过小，按钮会溢出圆角面板
-    var contentFitsPanel: Bool {
-        guard let contentStack else { return true }
-        contentStack.layoutSubtreeIfNeeded()
-        return contentStack.frame.height <= bounds.height + 0.5
-    }
-
-    /// 工具按钮中符号解析失败的个数（回归测试：符号缺失会显示成系统本地化名称）
-    var missingToolSymbolCount: Int {
-        toolButtons.values.filter { $0.image == nil }.count
-    }
-
-    /// 按钮提示文案（回归测试：撤销 / 重做等提示必须来自命令表，不能硬编码）
-    var buttonTooltips: [String] {
-        [undoButton, redoButton].map { $0.toolTip ?? "" }
-            + toolButtons.values.map { $0.toolTip ?? "" }
-    }
-
-    /// 撤销 / 重做按钮（回归测试：不可用态的透明度过渡）
-    var undoButtonForTesting: ToolbarButton { undoButton }
-    var redoButtonForTesting: ToolbarButton { redoButton }
 
     public override func layout() {
         super.layout()
         // 显式给阴影路径：否则 CALayer 要按内容 alpha 逐帧推算阴影
         layer?.shadowPath = CGPath(
             roundedRect: bounds,
-            cornerWidth: UITheme.panelCornerRadius,
-            cornerHeight: UITheme.panelCornerRadius,
+            cornerWidth: layer?.cornerRadius ?? UITheme.panelCornerRadius,
+            cornerHeight: layer?.cornerRadius ?? UITheme.panelCornerRadius,
             transform: nil
         )
     }
 
     public override func draw(_ dirtyRect: NSRect) {
-        UITheme.drawPanel(in: bounds.insetBy(dx: 0.5, dy: 0.5))
+        UITheme.drawPanel(in: bounds.insetBy(dx: 0.5, dy: 0.5), radius: layer?.cornerRadius ?? UITheme.panelCornerRadius)
     }
 
     override public func resetCursorRects() {
@@ -525,8 +758,17 @@ public final class EditorToolbarView: NSView {
         isTextEditing: Bool,
         canUndo: Bool,
         canRedo: Bool,
-        highlightsTextTool: Bool = false
+        highlightsTextTool: Bool = false,
+        showsMosaicOptions: Bool = false,
+        mosaicMode: MosaicMode = AppSettings.shared.mosaicMode,
+        mosaicLineWidth: CGFloat = AppSettings.shared.mosaicLineWidth
     ) {
+        lastState = UpdateState(
+            tool: tool, color: color, lineWidth: lineWidth, fontSize: fontSize,
+            showsTextOptions: showsTextOptions, isTextEditing: isTextEditing,
+            canUndo: canUndo, canRedo: canRedo, highlightsTextTool: highlightsTextTool,
+            showsMosaicOptions: showsMosaicOptions, mosaicMode: mosaicMode, mosaicLineWidth: mosaicLineWidth
+        )
         for (buttonTool, button) in toolButtons {
             button.isSelectedState = buttonTool == tool
             button.isHinted = highlightsTextTool && buttonTool == .text
@@ -538,54 +780,134 @@ public final class EditorToolbarView: NSView {
         for button in widthButtons {
             button.isSelectedState = button.lineWidth == closestWidth
         }
+        let closestMosaic = Self.mosaicWidths.min(by: { abs($0 - mosaicLineWidth) < abs($1 - mosaicLineWidth) }) ?? mosaicLineWidth
+        for button in mosaicWidthButtons {
+            button.isSelectedState = button.lineWidth == closestMosaic
+        }
+        mosaicSegment.update(mode: mosaicMode)
+        mosaicSizeLabel.stringValue = "笔刷 \(Int(Annotation.mosaicBrushWidth(lineWidth: mosaicLineWidth).rounded())) pt"
+
         fontSizeButton.updateFontSize(fontSize)
         let textContext = tool == .text || showsTextOptions
-        drawOptionsStack.isHidden = textContext
+        let mosaicContext = !textContext && showsMosaicOptions
+        drawOptionsStack.isHidden = textContext || mosaicContext
         textOptionsStack.isHidden = !textContext
+        mosaicOptionsStack.isHidden = !mosaicContext
+
+        // 选项栈显隐会改变行高与宽度（马赛克行带分段开关与数值标签，比普通线宽圆点高），
+        // 每次更新后按内容实测重算面板尺寸，避免切换工具时按钮溢出圆角面板
+        if let contentStack {
+            contentStack.layoutSubtreeIfNeeded()
+            contentHeight = max(64, ceil(contentStack.fittingSize.height))
+            contentWidth = max(544, ceil(contentStack.fittingSize.width))
+        }
+        invalidateIntrinsicContentSize()
+
         undoButton.isEnabled = canUndo
         undoButton.setEnabledOpacity(canUndo ? 1 : 0.35)
         redoButton.isEnabled = canRedo
         redoButton.setEnabledOpacity(canRedo ? 1 : 0.35)
     }
 
-    private func setupLayout() {
-        let row1 = NSStackView()
-        row1.orientation = .horizontal
-        row1.alignment = .centerY
-        row1.spacing = 2
-        row1.translatesAutoresizingMaskIntoConstraints = false
+    private func makeToolButton(_ tool: Tool) -> ToolbarButton {
+        let button = ToolbarButton(
+            symbolNames: Self.symbolNames(for: tool),
+            tooltip: "\(tool.title)\(Self.toolShortcutHint(for: tool))",
+            accessibilityLabel: tool.title,
+            theme: appliedTheme
+        )
+        button.target = self
+        button.action = #selector(toolClicked(_:))
+        button.tag = 100 + (Self.tools.firstIndex(of: tool) ?? 0)
+        return button
+    }
 
+    private func buildLayout() {
+        for subview in subviews { subview.removeFromSuperview() }
+        // 直接换新栈：removeArrangedSubview 不会移除 subview，复用旧栈会残留旧按钮
+        drawOptionsStack = NSStackView()
+        textOptionsStack = NSStackView()
+        mosaicOptionsStack = NSStackView()
+
+        layer?.cornerRadius = appliedTheme == .viewfinder ? 11 : (appliedTheme == .crosshair ? 14 : 16)
+        toolButtons = [:]
         for tool in Self.tools {
-            guard let button = toolButtons[tool] else { continue }
-            button.target = self
-            button.action = #selector(toolClicked(_:))
-            button.tag = 100 + (Self.tools.firstIndex(of: tool) ?? 0)
-            row1.addArrangedSubview(button)
+            toolButtons[tool] = makeToolButton(tool)
         }
-        row1.setCustomSpacing(8, after: toolButtons[.eraser]!)
-        row1.addArrangedSubview(separator())
-        row1.addArrangedSubview(undoButton)
-        row1.addArrangedSubview(redoButton)
+
+        undoButton = ToolbarButton(
+            symbolNames: ["arrow.uturn.backward"],
+            tooltip: "撤销\(Self.shortcutHint(for: .undo))",
+            accessibilityLabel: "撤销",
+            theme: appliedTheme
+        )
+        redoButton = ToolbarButton(
+            symbolNames: ["arrow.uturn.forward"],
+            tooltip: "重做\(Self.shortcutHint(for: .redo))",
+            accessibilityLabel: "重做",
+            theme: appliedTheme
+        )
         undoButton.target = self
         undoButton.action = #selector(undoClicked)
         redoButton.target = self
         redoButton.action = #selector(redoClicked)
-        row1.setCustomSpacing(8, after: redoButton)
-        row1.addArrangedSubview(separator())
 
-        let copyButton = ToolbarButton(symbolNames: ["doc.on.doc"], tooltip: "复制\(Self.shortcutHint(for: .copy))", accessibilityLabel: "复制")
-        let saveButton = ToolbarButton(symbolNames: ["square.and.arrow.down"], tooltip: "保存\(Self.shortcutHint(for: .save))", accessibilityLabel: "保存")
-        let pinButton = ToolbarButton(symbolNames: ["pin"], tooltip: "贴图\(Self.shortcutHint(for: .pin))", accessibilityLabel: "贴图")
-        let closeButton = ToolbarButton(symbolNames: ["xmark"], tooltip: "取消 (Esc)", accessibilityLabel: "取消")
+        colorButtons = RGBAColor.palette.map { ColorSwatchButton(color: $0) }
+        widthButtons = Self.widths.map { WidthDotButton(width: $0, theme: appliedTheme) }
+        mosaicWidthButtons = Self.mosaicWidths.map { MosaicBrushDotButton(lineWidth: $0, theme: appliedTheme) }
+        fontSizeButton = FontSizeButton(fontSize: AppSettings.shared.toolFontSize)
+
+        let row1 = NSStackView()
+        row1.orientation = .horizontal
+        row1.alignment = .centerY
+        row1.spacing = appliedTheme == .stack ? 6 : 2
+        row1.translatesAutoresizingMaskIntoConstraints = false
+
+        let labeledCopy = appliedTheme != .crosshair
+        let copyButton = ToolbarButton(
+            symbolNames: ["doc.on.doc"],
+            tooltip: "复制\(Self.shortcutHint(for: .copy))",
+            accessibilityLabel: "复制",
+            theme: appliedTheme,
+            labelText: labeledCopy ? "复制" : nil
+        )
         copyButton.isAccent = true
         copyButton.target = self
         copyButton.action = #selector(copyClicked)
+
+        let saveButton = ToolbarButton(symbolNames: ["square.and.arrow.down"], tooltip: "保存\(Self.shortcutHint(for: .save))", accessibilityLabel: "保存", theme: appliedTheme)
+        let pinButton = ToolbarButton(symbolNames: ["pin"], tooltip: "贴图\(Self.shortcutHint(for: .pin))", accessibilityLabel: "贴图", theme: appliedTheme)
+        let closeButton = ToolbarButton(symbolNames: ["xmark"], tooltip: "取消 (Esc)", accessibilityLabel: "取消", theme: appliedTheme)
         saveButton.target = self
         saveButton.action = #selector(saveClicked)
         pinButton.target = self
         pinButton.action = #selector(pinClicked)
         closeButton.target = self
         closeButton.action = #selector(closeClicked)
+
+        if appliedTheme == .stack {
+            let pod1 = ToolbarPodView(buttons: [toolButtons[.move]!, toolButtons[.rectangle]!, toolButtons[.ellipse]!, toolButtons[.arrow]!])
+            let pod2 = ToolbarPodView(buttons: [
+                toolButtons[.pen]!, toolButtons[.marker]!, toolButtons[.text]!, toolButtons[.mosaic]!,
+                toolButtons[.blur]!, toolButtons[.number]!, toolButtons[.eraser]!,
+            ])
+            let pod3 = ToolbarPodView(buttons: [undoButton, redoButton])
+            row1.spacing = 8
+            row1.addArrangedSubview(pod1)
+            row1.addArrangedSubview(pod2)
+            row1.addArrangedSubview(pod3)
+        } else {
+            for tool in Self.tools {
+                if let button = toolButtons[tool] { row1.addArrangedSubview(button) }
+            }
+            row1.setCustomSpacing(8, after: toolButtons[.eraser]!)
+            row1.addArrangedSubview(separator())
+            row1.addArrangedSubview(undoButton)
+            row1.addArrangedSubview(redoButton)
+            row1.setCustomSpacing(8, after: redoButton)
+            row1.addArrangedSubview(separator())
+        }
+
         row1.addArrangedSubview(copyButton)
         row1.addArrangedSubview(saveButton)
         row1.addArrangedSubview(pinButton)
@@ -616,7 +938,6 @@ public final class EditorToolbarView: NSView {
             button.tag = 400 + index
             drawOptionsStack.addArrangedSubview(button)
         }
-        drawOptionsStack.setCustomSpacing(6, after: widthButtons.last!)
         row2.addArrangedSubview(drawOptionsStack)
 
         textOptionsStack.orientation = .horizontal
@@ -633,6 +954,38 @@ public final class EditorToolbarView: NSView {
         row2.addArrangedSubview(textOptionsStack)
         textOptionsStack.isHidden = true
 
+        // 马赛克专属行：模式切换 + 4 档笔刷 + 实时笔刷直径数值
+        mosaicOptionsStack.orientation = .horizontal
+        mosaicOptionsStack.alignment = .centerY
+        mosaicOptionsStack.spacing = 2
+        mosaicOptionsStack.translatesAutoresizingMaskIntoConstraints = false
+        // 每次主题重建都按 appliedTheme 新建分段开关，避免复用实例冻结旧主题导致前景/底色撞色
+        mosaicSegment = MosaicModeSegmentView(selectedMode: lastState.mosaicMode, theme: appliedTheme)
+        mosaicSegment.onSelect = { [weak self] mode in
+            guard let self else { return }
+            self.delegate?.toolbar(self, perform: .selectMosaicMode(mode))
+        }
+        mosaicOptionsStack.addArrangedSubview(mosaicSegment)
+        mosaicOptionsStack.setCustomSpacing(8, after: mosaicSegment)
+        mosaicOptionsStack.addArrangedSubview(separator())
+        for (index, button) in mosaicWidthButtons.enumerated() {
+            button.target = self
+            button.action = #selector(mosaicWidthClicked(_:))
+            button.tag = 500 + index
+            mosaicOptionsStack.addArrangedSubview(button)
+        }
+        let sizeLabel = NSTextField(labelWithString: "笔刷 32 pt")
+        sizeLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+        sizeLabel.textColor = NSColor.white.withAlphaComponent(0.86)
+        sizeLabel.toolTip = "当前马赛克笔刷直径"
+        sizeLabel.translatesAutoresizingMaskIntoConstraints = false
+        sizeLabel.widthAnchor.constraint(equalToConstant: 76).isActive = true
+        mosaicSizeLabel = sizeLabel
+        mosaicOptionsStack.setCustomSpacing(8, after: mosaicWidthButtons.last!)
+        mosaicOptionsStack.addArrangedSubview(sizeLabel)
+        mosaicOptionsStack.isHidden = true
+        row2.addArrangedSubview(mosaicOptionsStack)
+
         let content = NSStackView(views: [row1, row2])
         content.orientation = .vertical
         content.alignment = .leading
@@ -641,9 +994,9 @@ public final class EditorToolbarView: NSView {
         content.translatesAutoresizingMaskIntoConstraints = false
         addSubview(content)
         contentStack = content
-        // 按内容实测高度，底部说明行移除后不再写死数值
         content.layoutSubtreeIfNeeded()
         contentHeight = max(64, content.fittingSize.height)
+        contentWidth = max(544, ceil(content.fittingSize.width))
         NSLayoutConstraint.activate([
             content.leadingAnchor.constraint(equalTo: leadingAnchor),
             content.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -708,6 +1061,12 @@ public final class EditorToolbarView: NSView {
         let index = sender.tag - 400
         guard index >= 0, index < Self.widths.count else { return }
         delegate?.toolbar(self, perform: .selectLineWidth(Self.widths[index]))
+    }
+
+    @objc private func mosaicWidthClicked(_ sender: NSButton) {
+        let index = sender.tag - 500
+        guard index >= 0, index < Self.mosaicWidths.count else { return }
+        delegate?.toolbar(self, perform: .selectLineWidth(Self.mosaicWidths[index]))
     }
 
     @objc private func undoClicked() {

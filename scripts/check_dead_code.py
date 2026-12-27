@@ -26,6 +26,7 @@ ALLOWLIST = {
     "constrainFrameRect", "windowDidResize", "windowWillClose",
     "windowDidChangeScreen", "windowDidChangeBackingProperties",
     "windowDidResignKey", "menuNeedsUpdate", "controlTextDidChange",
+    "popoverDidClose",
     "applicationWillFinishLaunching", "applicationDidFinishLaunching",
     "applicationWillTerminate", "applicationShouldTerminate",
     "applicationShouldTerminateAfterLastWindowClosed",

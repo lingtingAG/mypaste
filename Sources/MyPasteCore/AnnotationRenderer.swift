@@ -224,15 +224,25 @@ public enum AnnotationRenderer {
             drawText(string, origin: origin, fontSize: fontSize, color: color, wrapWidth: wrapWidth, in: context)
 
         case let .mosaic(points):
-            drawMosaic(
-                points,
-                lineWidth: annotation.lineWidth,
-                source: source,
-                effectCache: effectCache,
-                quality: quality,
-                strokePathCache: strokePathCache,
-                in: context
-            )
+            if annotation.mosaicMode == .doodle {
+                drawSmoothStroke(
+                    points,
+                    lineWidth: Annotation.mosaicBrushWidth(lineWidth: annotation.lineWidth),
+                    color: color,
+                    cache: strokePathCache,
+                    in: context
+                )
+            } else {
+                drawMosaic(
+                    points,
+                    lineWidth: annotation.lineWidth,
+                    source: source,
+                    effectCache: effectCache,
+                    quality: quality,
+                    strokePathCache: strokePathCache,
+                    in: context
+                )
+            }
 
         case let .blur(rect):
             drawBlur(

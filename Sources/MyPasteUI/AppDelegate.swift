@@ -3,7 +3,7 @@ import Carbon
 import MyPasteCore
 
 @MainActor
-public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopoverDelegate {
     private let settings = AppSettings.shared
     private let hotKeyCenter = HotKeyCenter()
     private let pinBoard = PinBoard()
@@ -16,6 +16,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
     }()
 
     private var statusItem: NSStatusItem?
+    private var statusPopover: NSPopover?
+    private var lastStatusPopoverClose = Date.distantPast
+    private var appliedStatusMenuTheme: InterfaceTheme?
+    private var appliedAppIconTheme: InterfaceTheme?
     private var hotKeyFailures: [String] = []
     private var pendingURLs: [URL] = []
     private var hasFinishedLaunching = false
@@ -135,7 +139,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         case .settings: showPreferences()
         case .pin: pinClipboard()
         case .fullScreen:
-            statusItem?.menu?.cancelTracking()
+            closeStatusMenus()
             // 外部触发只写剪贴板与历史库，不自动保存到用户目录
             captureController.captureFullScreen(autoSave: false)
         case .quit: NSApp.terminate(nil)
@@ -217,17 +221,43 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
     }
 
     private func setupStatusItem() {
+        closeStatusMenus()
+        if let old = statusItem {
+            NSStatusBar.system.removeStatusItem(old)
+            statusItem = nil
+        }
+        let theme = settings.interfaceTheme
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = item.button {
-            button.image = MenuBarIcon.image()
+            button.image = MenuBarIcon.image(theme: theme)
             button.imagePosition = .imageOnly
             button.setAccessibilityLabel("MyPaste")
             button.toolTip = statusItemTooltip
+            if theme == .crosshair {
+                // 方案 B：原生 NSMenu，系统自动处理点击展开与高亮
+                button.target = nil
+                button.action = nil
+            } else {
+                // 方案 A / C：自绘冷石下拉面板
+                button.target = self
+                button.action = #selector(toggleStatusPopover(_:))
+            }
         }
-        let menu = NSMenu()
-        menu.delegate = self
-        item.menu = menu
+        if theme == .crosshair {
+            let menu = NSMenu()
+            menu.delegate = self
+            item.menu = menu
+        }
         statusItem = item
+        appliedStatusMenuTheme = theme
+        applyAppIconThemeIfNeeded()
+    }
+
+    private func applyAppIconThemeIfNeeded() {
+        let theme = settings.interfaceTheme
+        guard appliedAppIconTheme != theme else { return }
+        appliedAppIconTheme = theme
+        NSApp.applicationIconImage = MenuBarIcon.appIconImage(theme: theme)
     }
 
     private var statusItemTooltip: String {
@@ -236,6 +266,92 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
 
     @objc private func refreshStatusItemTooltip() {
         statusItem?.button?.toolTip = statusItemTooltip
+        if appliedStatusMenuTheme != settings.interfaceTheme {
+            setupStatusItem()
+        } else {
+            applyAppIconThemeIfNeeded()
+        }
+    }
+
+    private func closeStatusMenus() {
+        statusPopover?.close()
+        statusPopover = nil
+        statusItem?.menu?.cancelTracking()
+    }
+
+    @objc private func toggleStatusPopover(_ sender: NSStatusBarButton) {
+        if let popover = statusPopover, popover.isShown {
+            popover.close()
+            return
+        }
+        // NSPopover 的 transient 行为会先关掉面板再触发按钮 action：防止同一次点击立刻重开
+        guard Date().timeIntervalSince(lastStatusPopoverClose) > 0.25 else { return }
+
+        closeStatusMenus()
+        let isStack = settings.interfaceTheme == .stack
+        let sections = [
+            StatusMenuSectionModel(
+                title: isStack ? "常用" : "截图与取色",
+                items: [
+                    StatusMenuItemModel(id: "capture", title: "截图", symbol: "viewfinder", shortcut: settings.captureShortcut.displayString) { [weak self] in self?.captureRegion() },
+                    StatusMenuItemModel(id: "fullscreen", title: "全屏截图", symbol: "rectangle.dashed", shortcut: settings.fullScreenShortcut.displayString) { [weak self] in self?.captureFullScreen() },
+                    StatusMenuItemModel(id: "picker", title: "取色器", symbol: "eyedropper") { [weak self] in self?.openColorPicker() },
+                    StatusMenuItemModel(id: "delay", title: "截图倒计时", symbol: "timer", submenuKey: "delay"),
+                ]
+            ),
+            StatusMenuSectionModel(
+                title: "贴图",
+                items: [
+                    StatusMenuItemModel(id: "pin", title: "贴图剪贴板", symbol: "pin", shortcut: settings.pinShortcut.displayString) { [weak self] in self?.pinClipboard() },
+                    StatusMenuItemModel(id: "pins", title: "贴图管理", symbol: "square.stack", submenuKey: "pins"),
+                ]
+            ),
+            StatusMenuSectionModel(
+                title: "其他",
+                items: [
+                    StatusMenuItemModel(id: "history", title: "历史记录…", symbol: "clock.arrow.circlepath") { [weak self] in self?.showHistory() },
+                    StatusMenuItemModel(id: "prefs", title: "设置…", symbol: "gearshape", shortcut: "⌘,") { [weak self] in self?.showPreferences() },
+                    StatusMenuItemModel(id: "about", title: "关于 MyPaste", symbol: "info.circle") { [weak self] in self?.showAbout() },
+                ]
+            ),
+        ]
+        let delayChildren = [("立即", 0), ("3 秒", 3), ("5 秒", 5)].map { title, seconds in
+            StatusMenuItemModel(
+                id: "delay_\(seconds)", title: title, symbol: "", isChecked: settings.captureDelaySeconds == seconds,
+                isSubItem: true
+            ) { [weak self] in self?.settings.captureDelaySeconds = seconds }
+        }
+        let pinChildren: [StatusMenuItemModel] = [
+            StatusMenuItemModel(id: "pins_show", title: "显示全部贴图", symbol: "eye", isEnabled: pinBoard.count > 0, isSubItem: true) { [weak self] in self?.showAllPins() },
+            StatusMenuItemModel(id: "pins_hide", title: "隐藏全部贴图", symbol: "eye.slash", isEnabled: pinBoard.visibleCount > 0, isSubItem: true) { [weak self] in self?.hideAllPins() },
+            StatusMenuItemModel(id: "pins_close", title: "关闭全部贴图", symbol: "xmark.circle", isEnabled: pinBoard.count > 0, isSubItem: true) { [weak self] in self?.closeAllPins() },
+        ]
+
+        let granted = ScreenPermission.isGranted
+        let (popover, panel) = StatusMenuPopoverFactory.makePopover(
+            theme: settings.interfaceTheme,
+            sections: sections,
+            submenus: ["delay": delayChildren, "pins": pinChildren],
+            footerStatusTitle: granted ? "屏幕录制权限：已开启" : "屏幕录制权限：未开启 · 去开启",
+            footerStatusOK: granted,
+            footerStatusAction: { [weak self] in self?.openPermissionSettings() },
+            warningTitle: hotKeyFailures.isEmpty ? nil : "快捷键不可用：\(hotKeyFailures.joined(separator: "、"))",
+            warningAction: { [weak self] in self?.showPreferences() },
+            headerShortcutText: "\(settings.captureShortcut.displayString) 截图 · \(settings.pinShortcut.displayString) 贴图"
+        )
+        popover.delegate = self
+
+        statusPopover = popover
+        popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
+        popover.contentViewController?.view.window?.makeFirstResponder(panel)
+    }
+
+    public func popoverDidClose(_ notification: Notification) {
+        lastStatusPopoverClose = Date()
+        if let popover = notification.object as? NSPopover {
+            popover.contentViewController = nil
+        }
+        statusPopover = nil
     }
 
     public func menuNeedsUpdate(_ menu: NSMenu) {
@@ -318,6 +434,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
                 .foregroundColor: NSColor.systemOrange,
             ]
             failures.attributedTitle = NSAttributedString(string: failures.title, attributes: attributes)
+            failures.toolTip = failures.title
             menu.addItem(failures)
         }
 
@@ -385,7 +502,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
     }
 
     private func symbolImage(_ name: String) -> NSImage? {
-        let configuration = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
+        let configuration = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
         let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
             .withSymbolConfiguration(configuration)
         image?.isTemplate = true
@@ -445,17 +562,17 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
     // MARK: - Actions
 
     @objc private func captureRegion() {
-        statusItem?.menu?.cancelTracking()
+        closeStatusMenus()
         captureController.captureRegion()
     }
 
     @objc private func captureFullScreen() {
-        statusItem?.menu?.cancelTracking()
+        closeStatusMenus()
         captureController.captureFullScreen()
     }
 
     @objc private func openColorPicker() {
-        statusItem?.menu?.cancelTracking()
+        closeStatusMenus()
         captureController.openColorPicker()
     }
 

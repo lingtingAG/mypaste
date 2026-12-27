@@ -241,7 +241,18 @@ extension SelectionCanvasView {
     func applyColor(_ color: RGBAColor) {
         currentColor = color
         AppSettings.shared.toolColor = color
-        if let box = textEditingBox {
+        if isMosaicStyleContext {
+            // 马赛克下点颜色 = 想画彩色涂鸦：自动切到彩色涂鸦并应用该颜色
+            currentMosaicMode = .doodle
+            AppSettings.shared.mosaicMode = .doodle
+            if let index = styleTargetIndex, case .mosaic = annotations[index].kind,
+               annotations[index].color != color || annotations[index].mosaicMode != .doodle {
+                pushUndoSnapshot()
+                annotations[index].color = color
+                annotations[index].mosaicMode = .doodle
+            }
+            needsDisplay = true
+        } else if let box = textEditingBox {
             box.updateColor(color)
             box.focusField()
         } else if let index = styleTargetIndex, annotations[index].color != color {

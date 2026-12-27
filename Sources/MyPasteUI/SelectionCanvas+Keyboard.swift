@@ -156,7 +156,19 @@ extension SelectionCanvasView {
         return true
     }
 
+    /// 当前改粗细是否作用于马赛克（绘制马赛克，或移动工具下选中马赛克标注）。
+    var isMosaicStyleContext: Bool {
+        if tool == .mosaic { return true }
+        guard tool == .move, let index = selectedAnnotationIndex else { return false }
+        if case .mosaic = annotations[index].kind { return true }
+        return false
+    }
+
     func applyLineWidth(_ width: CGFloat) {
+        if isMosaicStyleContext {
+            applyMosaicLineWidth(width)
+            return
+        }
         currentLineWidth = width
         AppSettings.shared.toolLineWidth = width
         // 文字编辑中不改正在编辑的标注：线宽只作用于下一笔
@@ -166,6 +178,36 @@ extension SelectionCanvasView {
             needsDisplay = true
         }
         updateToolbarState()
+    }
+
+    /// 马赛克笔刷粗细：下一笔与选中的马赛克标注都走这里，并写回设置持久化。
+    func applyMosaicLineWidth(_ width: CGFloat) {
+        currentMosaicLineWidth = width
+        AppSettings.shared.mosaicLineWidth = width
+        if let index = styleTargetIndex,
+           case .mosaic = annotations[index].kind,
+           abs(annotations[index].lineWidth - width) > 0.01 {
+            pushUndoSnapshot()
+            annotations[index].lineWidth = width
+        }
+        if let point = cursorPoint {
+            invalidateCursor(from: point, to: point)
+        }
+        updateToolbarState()
+    }
+
+    /// 切换像素马赛克 / 彩色涂鸦：记住选择并同步到选中的马赛克标注。
+    func applyMosaicMode(_ mode: MosaicMode) {
+        currentMosaicMode = mode
+        AppSettings.shared.mosaicMode = mode
+        if let index = styleTargetIndex,
+           case .mosaic = annotations[index].kind,
+           annotations[index].mosaicMode != mode {
+            pushUndoSnapshot()
+            annotations[index].mosaicMode = mode
+        }
+        updateToolbarState()
+        needsDisplay = true
     }
 
     func handleArrowKey(_ keyCode: UInt16, selection: CGRect, step: CGFloat, resize: Bool) -> Bool {

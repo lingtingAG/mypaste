@@ -1,4 +1,5 @@
 import AppKit
+import MyPasteCore
 import QuartzCore
 
 /// 截图覆盖层与编辑器浮层的**共享视觉规范**。
@@ -33,10 +34,20 @@ enum UITheme {
 
     // MARK: - 控件状态（工具栏按钮 / 色块 / 线宽）
 
+    /// 品牌深青强调色（与设置页 `PrefsTheme.accent`、应用图标渐变同源）
+    static var brandAccent: NSColor {
+        NSColor(srgbRed: 0.043, green: 0.431, blue: 0.412, alpha: 1)
+    }
+
     /// 悬停底色
     static var hoverFill: NSColor { NSColor.white.withAlphaComponent(0.12) }
-    /// 选中底色（当前工具、当前线宽）
-    static var selectedFill: NSColor { NSColor.white.withAlphaComponent(0.24) }
+    /// 选中底色（当前工具、当前线宽）：随界面主题变化（方案 B 为反白胶囊）
+    static var selectedFill: NSColor {
+        if AppSettings.shared.interfaceTheme == .crosshair {
+            return NSColor.white.withAlphaComponent(0.95)
+        }
+        return brandAccent
+    }
 
     // MARK: - 文字
 

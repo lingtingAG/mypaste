@@ -1,5 +1,41 @@
 import Foundation
 
+/// 马赛克涂抹模式：像素马赛克（采样原图色块）或彩色涂鸦（纯色笔刷遮挡）。
+public enum MosaicMode: String, CaseIterable, Codable, Sendable {
+    case pixel
+    case doodle
+
+    public var title: String {
+        switch self {
+        case .pixel: return "像素马赛克"
+        case .doodle: return "彩色涂鸦"
+        }
+    }
+}
+
+/// 菜单栏图标、下拉菜单与截图工具栏的整体主题。
+public enum InterfaceTheme: String, CaseIterable, Codable, Sendable {
+    case viewfinder
+    case crosshair
+    case stack
+
+    public var title: String {
+        switch self {
+        case .viewfinder: return "方案 A · 取景框"
+        case .crosshair: return "方案 B · 十字准星"
+        case .stack: return "方案 C · 叠层卡片"
+        }
+    }
+
+    public var summary: String {
+        switch self {
+        case .viewfinder: return "深青选中与冷石下拉菜单"
+        case .crosshair: return "原生菜单与反白选中态"
+        case .stack: return "胶囊舱分组与品牌菜单"
+        }
+    }
+}
+
 public final class AppSettings {
     public static let shared = AppSettings()
 
@@ -16,6 +52,9 @@ public final class AppSettings {
         static let toolColor = prefix + "toolColor"
         static let toolLineWidth = prefix + "toolLineWidth"
         static let toolFontSize = prefix + "toolFontSize"
+        static let mosaicMode = prefix + "mosaicMode"
+        static let mosaicLineWidth = prefix + "mosaicLineWidth"
+        static let interfaceTheme = prefix + "interfaceTheme"
     }
 
     /// `showMagnifier` 每帧读一次（`shouldDrawMagnifier`），缓存一份内存镜像。
@@ -38,6 +77,9 @@ public final class AppSettings {
             prefix + "jpegQuality": 0.92,
             prefix + "pinLimit": 20,
             prefix + "captureDelaySeconds": 0,
+            Key.mosaicMode: MosaicMode.pixel.rawValue,
+            Key.mosaicLineWidth: 8.0,
+            Key.interfaceTheme: InterfaceTheme.viewfinder.rawValue,
         ])
         cachedShowMagnifier = defaults.bool(forKey: Key.showMagnifier)
     }
@@ -105,6 +147,35 @@ public final class AppSettings {
             return value > 0 ? TextMetrics.clampedFontSize(CGFloat(value)) : 20
         }
         set { set(Double(TextMetrics.clampedFontSize(newValue)), fullKey: Key.toolFontSize) }
+    }
+
+    /// 马赛克默认涂抹模式：设置页可改，工具栏切换时同步写回。
+    public var mosaicMode: MosaicMode {
+        get {
+            guard let raw = defaults.string(forKey: Key.mosaicMode),
+                  let mode = MosaicMode(rawValue: raw) else { return .pixel }
+            return mode
+        }
+        set { set(newValue.rawValue, fullKey: Key.mosaicMode) }
+    }
+
+    /// 马赛克笔刷线宽档位（对应笔刷直径见 `Annotation.mosaicBrushWidth`）。
+    public var mosaicLineWidth: CGFloat {
+        get {
+            let value = defaults.double(forKey: Key.mosaicLineWidth)
+            return value > 0 ? CGFloat(value) : 8
+        }
+        set { set(Double(newValue > 0 ? newValue : 8), fullKey: Key.mosaicLineWidth) }
+    }
+
+    /// 菜单栏与截图工具栏主题；写入后立即广播设置变更，由 AppDelegate 与各工具栏响应。
+    public var interfaceTheme: InterfaceTheme {
+        get {
+            guard let raw = defaults.string(forKey: Key.interfaceTheme),
+                  let theme = InterfaceTheme(rawValue: raw) else { return .viewfinder }
+            return theme
+        }
+        set { set(newValue.rawValue, fullKey: Key.interfaceTheme) }
     }
 
     public var toolColor: RGBAColor {
