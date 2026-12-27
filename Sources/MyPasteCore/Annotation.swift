@@ -273,7 +273,8 @@ public struct Annotation: Identifiable, Equatable, Sendable {
         case let .marker(points):
             return Geometry.distance(from: point, toPolyline: points) <= max(8, lineWidth * 2 + tolerance)
         case let .mosaic(points):
-            return Geometry.distance(from: point, toPolyline: points) <= max(8, Annotation.mosaicBrushWidth(lineWidth: lineWidth) / 2 + tolerance)
+            let width = Self.mosaicBrushWidth(lineWidth: lineWidth) + 2 * tolerance
+            return Self.mosaicPath(points, width: width)?.contains(point) ?? false
         case let .text(origin, string, fontSize, wrapWidth):
             return TextMetrics.textRect(origin: origin, string: string, fontSize: fontSize, wrapWidth: wrapWidth)
                 .insetBy(dx: -tolerance, dy: -tolerance)
@@ -285,7 +286,7 @@ public struct Annotation: Identifiable, Equatable, Sendable {
     }
 
     /// 选中用命中：矩形 / 椭圆只画边框，所以只有描边处才算命中。
-    /// 马赛克、模糊等实心区域仍按整块命中。
+    /// 马赛克按涂抹路径命中，模糊按整块命中。
     /// 否则后画的透明框会抢走内部标注的点击（框内的箭头反而永远选不中）。
     public func hitTestForSelection(_ point: CGPoint, tolerance: CGFloat = 6) -> Bool {
         switch kind {
@@ -304,6 +305,39 @@ public struct Annotation: Identifiable, Equatable, Sendable {
 
     public static func mosaicBrushWidth(lineWidth: CGFloat) -> CGFloat {
         max(14, lineWidth * 4.5)
+    }
+
+    /// 渲染与命中共用平滑后的笔迹；转弯处的控制点不一定落在笔迹上。
+    static func mosaicPath(_ points: [CGPoint], width: CGFloat) -> CGPath? {
+        guard let first = points.first else { return nil }
+        if points.count == 1 {
+            return CGPath(
+                ellipseIn: CGRect(x: first.x - width / 2, y: first.y - width / 2, width: width, height: width),
+                transform: nil
+            )
+        }
+        return smoothStrokePath(points)?.copy(
+            strokingWithWidth: width, lineCap: .round, lineJoin: .round, miterLimit: 10
+        )
+    }
+
+    static func smoothStrokePath(_ points: [CGPoint]) -> CGPath? {
+        guard let first = points.first else { return nil }
+        let path = CGMutablePath()
+        path.move(to: first)
+        if points.count == 2 {
+            path.addLine(to: points[1])
+        } else if points.count > 2 {
+            for index in 1..<(points.count - 1) {
+                let mid = CGPoint(
+                    x: (points[index].x + points[index + 1].x) / 2,
+                    y: (points[index].y + points[index + 1].y) / 2
+                )
+                path.addQuadCurve(to: mid, control: points[index])
+            }
+            path.addQuadCurve(to: points[points.count - 1], control: points[points.count - 2])
+        }
+        return path
     }
 
     /// 不含线宽外扩的几何包围盒，用于选中后的移动 / 缩放。

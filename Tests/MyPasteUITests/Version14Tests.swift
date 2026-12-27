@@ -559,7 +559,9 @@ final class Version14Tests: XCTestCase {
         let url = try XCTUnwrap(pin.ownedFileURL)
         PinImageBacking.testingDecodeDelay = 0.25
         let copied = expectation(description: "关闭后复制仍完成")
+        var copiedImage: CGImage?
         pin.withOriginalImage { loaded in
+            copiedImage = loaded
             XCTAssertEqual(loaded?.width, 48)
             XCTAssertEqual(loaded?.height, 32)
             copied.fulfill()
@@ -568,6 +570,8 @@ final class Version14Tests: XCTestCase {
         wait(for: [copied], timeout: 5)
         waitUntil(2) { !FileManager.default.fileExists(atPath: url.path) }
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path), "复制完成后应删除贴图文件")
+        let result = try XCTUnwrap(copiedImage)
+        XCTAssertNotNil(ImageExporter.pngData(result), "剪贴板延迟编码时，贴图文件可能已经删除")
         XCTAssertNil(pin.onOwnedFileDeleted, "延迟删除完成后应断开回调，避免引用环")
     }
 
@@ -1044,6 +1048,7 @@ final class Version14Tests: XCTestCase {
         }
         // 整个场景放在 autoreleasepool 里：贴图被关掉后不再有人持有它
         var owned: URL?
+        let saved = expectation(description: "删除贴图后已确认的保存仍须成功")
         autoreleasepool {
             board.present(
                 image: Self.makeImage(width: 48, height: 32),
@@ -1059,12 +1064,17 @@ final class Version14Tests: XCTestCase {
                 owned = root.appendingPathComponent(fileName)
             }
             PinImageBacking.testingDecodeDelay = 0.3
-            startSaveInFlight(board: board, to: saveURL)
+            board.controllers.first?.writeOriginal(to: saveURL) { error in
+                XCTAssertNil(error)
+                saved.fulfill()
+            }
             board.closeAll()
         }
         let ownedURL = try XCTUnwrap(owned)
         XCTAssertTrue(FileManager.default.fileExists(atPath: ownedURL.path))
 
+        wait(for: [saved], timeout: 5)
+        XCTAssertEqual(PinImageBacking.imagePixelSize(at: saveURL), CGSize(width: 48, height: 32))
         waitUntil(5) { !FileManager.default.fileExists(atPath: ownedURL.path) }
         XCTAssertFalse(
             FileManager.default.fileExists(atPath: ownedURL.path),
@@ -1142,12 +1152,6 @@ final class Version14Tests: XCTestCase {
             at: root,
             includingPropertiesForKeys: nil
         )) ?? []).filter { $0.pathExtension.lowercased() == "png" }
-    }
-
-    /// 启动一次在途保存后立刻放开贴图引用：模拟窗口被关掉后没人再持有它
-    private func startSaveInFlight(board: PinBoard, to url: URL) {
-        guard let pin = board.controllers.first else { return }
-        pin.writeOriginal(to: url) { _ in }
     }
 
     /// 贴图自己的原图文件（贴图文件就绪后才有值）

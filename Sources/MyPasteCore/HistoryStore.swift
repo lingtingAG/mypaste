@@ -327,18 +327,18 @@ public final class HistoryStore: @unchecked Sendable {
             return nil
         }
         let suffixes = ["_thumb." + Self.thumbnailFileExtension, "_thumb." + Self.legacyThumbnailFileExtension]
-        var mainFileNames = Set<String>()
+        var mainBaseNames = Set<String>()
         for url in urls {
             let name = url.lastPathComponent
             if url.pathExtension.lowercased() == "png", !name.hasSuffix("_thumb.png") {
-                mainFileNames.insert(name)
+                mainBaseNames.insert(url.deletingPathExtension().lastPathComponent)
             }
         }
         for url in urls {
             let name = url.lastPathComponent
             guard let suffix = suffixes.first(where: { name.hasSuffix($0) }) else { continue }
             let base = String(name.dropLast(suffix.count))
-            guard !mainFileNames.contains(base + ".png") else { continue }
+            guard !mainBaseNames.contains(base) else { continue }
             do {
                 try FileManager.default.removeItem(at: url)
             } catch {

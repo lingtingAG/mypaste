@@ -341,7 +341,10 @@ final class PinImageBacking {
     }
 
     static func decode(_ url: URL) -> CGImage? {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        // 保存和剪贴板可能在贴图文件删除后才读取像素。让 ImageIO 持有原始字节，
+        // 不依赖稍后重新打开路径；可映射时也无需提前展开整张位图。
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe),
+              let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         return CGImageSourceCreateImageAtIndex(source, 0, nil)
     }
 

@@ -124,15 +124,21 @@ extension SelectionCanvasView {
         _ = context
     }
 
+    private func renderSource(for selection: CGRect) -> RenderSource {
+        let pixels = Geometry.pixelRect(for: selection, scale: captured.scale)
+        return RenderSource(
+            image: captured.image,
+            originInImage: pixels.origin,
+            pixelsPerPoint: captured.scale,
+            selectionPixelSize: pixels.size
+        )
+    }
+
     func drawSelectionAnnotations(_ selection: CGRect, in context: CGContext) {
         context.saveGState()
         context.clip(to: selection)
         context.translateBy(x: selection.minX, y: selection.minY)
-        let source = RenderSource(
-            image: captured.image,
-            originInImage: Geometry.pixelRect(for: selection, scale: captured.scale).origin,
-            pixelsPerPoint: captured.scale
-        )
+        let source = renderSource(for: selection)
         var visibleAnnotations = annotations
         if let editingTextID {
             visibleAnnotations.removeAll { $0.id == editingTextID }
@@ -253,11 +259,7 @@ extension SelectionCanvasView {
         guard !annotations.isEmpty else {
             return (nil, nil)
         }
-        let source = RenderSource(
-            image: captured.image,
-            originInImage: Geometry.pixelRect(for: selection, scale: captured.scale).origin,
-            pixelsPerPoint: captured.scale
-        )
+        let source = renderSource(for: selection)
         guard let image = renderAnnotationCache(annotations, selection: selection, source: source) else {
             return (nil, nil)
         }
@@ -282,11 +284,7 @@ extension SelectionCanvasView {
         guard !annotations.isEmpty else {
             return (nil, nil)
         }
-        let source = RenderSource(
-            image: captured.image,
-            originInImage: Geometry.pixelRect(for: selection, scale: captured.scale).origin,
-            pixelsPerPoint: captured.scale
-        )
+        let source = renderSource(for: selection)
         guard let rendered = renderAnnotationTile(annotations, selection: selection, source: source) else {
             return (nil, nil)
         }

@@ -958,6 +958,32 @@ final class CanvasInteractionTests: XCTestCase {
         XCTAssertLessThan(secondColor.red, 0.2)
     }
 
+    func testMosaicAtSelectionEdgeMatchesExportAfterResize() throws {
+        let context = try XCTUnwrap(BitmapContext.make(width: 200, height: 100, colorSpace: CGColorSpaceCreateDeviceRGB()))
+        context.setFillColor(NSColor.red.cgColor)
+        context.fill(CGRect(x: 0, y: 0, width: 101, height: 100))
+        context.setFillColor(NSColor.blue.cgColor)
+        context.fill(CGRect(x: 101, y: 0, width: 99, height: 100))
+        let image = try XCTUnwrap(context.makeImage())
+        let screen = CapturedScreen(screen: captured.screen, image: image, scale: 1)
+        let view = SelectionCanvasView(captured: screen, mode: .edit)
+        let stroke = Annotation(kind: .mosaic(points: [CGPoint(x: 49, y: 30)]), lineWidth: 4)
+        // 同一原点缩窄选区：末块只剩 1px 红色，预览不能继续采到选区外的蓝色。
+        for width: CGFloat in [80, 51] {
+            let selection = CGRect(x: 50, y: 10, width: width, height: 60)
+            let layer = try XCTUnwrap(view.committedAnnotationLayer(for: selection, visibleAnnotations: [stroke]))
+            let exported = try XCTUnwrap(ImageComposer.compose(
+                baseImage: image, selectionRect: selection, screenScale: 1, annotations: [stroke]
+            ))
+            let point = CGPoint(x: 50, y: 30)
+            let preview = try XCTUnwrap(PixelSampler(image: layer).color(at: point))
+            let output = try XCTUnwrap(PixelSampler(image: exported).color(at: point))
+            XCTAssertEqual(preview.alpha, 1, accuracy: 0.01)
+            XCTAssertEqual(preview.red, output.red, accuracy: 0.01)
+            if width == 51 { XCTAssertGreaterThan(output.red, 0.99) }
+        }
+    }
+
     func testAnnotationCachePixelSizeMatchesExportRounding() throws {
         // 分数坐标 + 非整数 scale：缓存位图尺寸必须与导出裁剪的逐边舍入一致
         // scale 1.5 时 round(width*scale)=150 而逐边舍入=151，可区分两种策略

@@ -509,6 +509,24 @@ final class CoreTests: XCTestCase {
         XCTAssertLessThan(blurCenter.red, 0.2)
     }
 
+    func testMosaicSelectionFollowsPaintedCurveInsteadOfControlPolygon() throws {
+        let stroke = Annotation(kind: .mosaic(points: [
+            CGPoint(x: 20, y: 20), CGPoint(x: 180, y: 20), CGPoint(x: 180, y: 180),
+        ]), lineWidth: 4)
+        let context = try XCTUnwrap(BitmapContext.make(width: 200, height: 200, colorSpace: CGColorSpaceCreateDeviceRGB()))
+        context.translateBy(x: 0, y: 200)
+        context.scaleBy(x: 1, y: -1)
+        let source = RenderSource(image: try makeTestImage(width: 200, height: 200), pixelsPerPoint: 1)
+        AnnotationRenderer.draw(annotation: stroke, in: context, source: source)
+        let sampler = PixelSampler(image: try XCTUnwrap(context.makeImage()))
+        let painted = CGPoint(x: 140, y: 40)
+        let unpainted = CGPoint(x: 180, y: 20)
+        XCTAssertGreaterThan(try XCTUnwrap(sampler.color(at: painted)).alpha, 0.99)
+        XCTAssertLessThan(try XCTUnwrap(sampler.color(at: unpainted)).alpha, 0.01)
+        XCTAssertTrue(stroke.hitTestForSelection(painted))
+        XCTAssertFalse(stroke.hitTestForSelection(unpainted))
+    }
+
     func testComposeFractionalScaleMatchesPixelRect() throws {
         let image = try makeTestImage(width: 600, height: 400)
         let selection = CGRect(x: 10.3, y: 20.7, width: 100.2, height: 50.5)
@@ -618,6 +636,19 @@ final class CoreTests: XCTestCase {
         wait(for: [deleted], timeout: 5)
         NotificationCenter.default.removeObserver(observer)
         XCTAssertFalse(FileManager.default.fileExists(atPath: legacyThumb.path))
+    }
+
+    func testHistorySweepKeepsThumbnailForUppercasePNGExtension() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MyPasteTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = HistoryStore(rootURL: root)
+        let entry = try store.recordSync(makeTestImage(width: 40, height: 30), limit: 10)
+        let renamed = entry.url.deletingPathExtension().appendingPathExtension("PNG")
+        try FileManager.default.moveItem(at: entry.url, to: renamed)
+        XCTAssertEqual(store.entries().first?.thumbnailURL, entry.thumbnailURL)
+        try store.sweepOrphanThumbnails()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: entry.thumbnailURL.path))
     }
 
     func testHistorySweepRemovesOrphanThumbnail() throws {
@@ -770,6 +801,25 @@ final class CoreTests: XCTestCase {
     }
 
     // MARK: - Effect cache
+
+    func testMosaicExtendingToPartialEdgeBlockKeepsEarlierPixels() throws {
+        let image = try makeNoisyTestImage(width: 159, height: 60)
+        func render(through x: Int) throws -> PixelSampler {
+            let points = stride(from: 10, through: x, by: 10).map { CGPoint(x: $0, y: 30) }
+            let composed = try XCTUnwrap(ImageComposer.compose(
+                baseImage: image, selectionRect: CGRect(x: 0, y: 0, width: 159, height: 60),
+                screenScale: 1, annotations: [Annotation(kind: .mosaic(points: points), lineWidth: 4)]
+            ))
+            return PixelSampler(image: composed)
+        }
+        let before = try render(through: 140)
+        let after = try render(through: 150)
+        // 拖动时只刷新笔尾。末块不足 5px 不能让前面已经画好的格子整体移位。
+        for x in stride(from: 20, through: 100, by: 10) {
+            let point = CGPoint(x: x, y: 30)
+            XCTAssertEqual(try XCTUnwrap(before.color(at: point)), try XCTUnwrap(after.color(at: point)))
+        }
+    }
 
     func testMosaicEffectClipsLocalRectToImageBounds() throws {
         let image = try makeTestImage(width: 40, height: 40)
