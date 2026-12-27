@@ -74,6 +74,34 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         queued.forEach(performIncomingURL)
     }
 
+    public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let tracker = ConfirmedWriteTracker.shared
+        let failures = tracker.failureCount
+        if !tracker.hasPending, !pinBoard.hasUnsavedPins, pinBoard.persist() { return .terminateNow }
+        Task { @MainActor [weak self] in
+            guard let self else {
+                NSApp.reply(toApplicationShouldTerminate: true)
+                return
+            }
+            let finished = await tracker.waitUntilIdle(timeout: 8)
+            let saved = self.pinBoard.persist()
+            if finished, !tracker.hasPending, tracker.failureCount == failures, saved, !self.pinBoard.hasUnsavedPins {
+                NSApp.reply(toApplicationShouldTerminate: true)
+                return
+            }
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = tracker.hasPending ? "仍有文件正在写入" : "有文件未能保存"
+            alert.informativeText = "现在退出可能丢失刚确认的贴图或保存。可以取消退出并检查保存结果，或仍要退出。"
+            alert.addButton(withTitle: "取消退出")
+            alert.addButton(withTitle: "仍要退出")
+            NSApp.activate()
+            let quitAnyway = alert.runModal() == .alertSecondButtonReturn
+            NSApp.reply(toApplicationShouldTerminate: quitAnyway)
+        }
+        return .terminateLater
+    }
+
     public func applicationWillTerminate(_ notification: Notification) {
         pinBoard.persist()
     }
@@ -447,10 +475,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
             alert.runModal()
             return
         }
+        let presented: PinWindowController?
         switch content {
         case let .image(image, logicalSize):
             let natural = logicalSize ?? CGSize(width: image.width, height: image.height)
-            pinBoard.present(
+            presented = pinBoard.present(
                 image: image,
                 at: nil,
                 screen: screen,
@@ -463,7 +492,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
                 NSSound.beep()
                 return
             }
-            pinBoard.present(
+            presented = pinBoard.present(
                 image: card.image,
                 at: nil,
                 screen: screen,
@@ -472,7 +501,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
                 preferredSize: card.displaySize
             )
         }
-        if settings.playSound {
+        if presented != nil, settings.playSound {
             NSSound(named: "Tink")?.play()
         }
     }

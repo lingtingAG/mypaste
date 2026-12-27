@@ -108,6 +108,8 @@ public final class SelectionCanvasView: NSView, EditorToolbarDelegate {
     /// 画笔 / 荧光笔拖动中的点列：拖动期不写入 Annotation，避免每帧 O(n²) 的写时复制
     var strokePoints: [CGPoint]?
     var strokeTool: Tool?
+    /// 拖动期复用稳定曲线前缀，避免长笔迹每帧从头重建整条路径
+    let strokePathCache = StrokePathCache()
     let initialTool: Tool
     var tool: Tool = .move
     var currentColor = AppSettings.shared.toolColor
@@ -198,6 +200,7 @@ public final class SelectionCanvasView: NSView, EditorToolbarDelegate {
         currentAnnotation = nil
         strokePoints = nil
         strokeTool = nil
+        strokePathCache.reset()
         selectedAnnotationID = nil
         hideToolbar()
         tool = initialTool
@@ -206,12 +209,55 @@ public final class SelectionCanvasView: NSView, EditorToolbarDelegate {
 
     func prepareForExport() -> (selection: CGRect, annotations: [Annotation])? {
         if textEditingBox != nil { commitTextEditing() }
+        // 拖动中的笔画 / 正在移动的标注只存在预览层。确认复制、保存、贴图时必须先落入已提交列表，
+        // 否则导出会漏掉尚未松手的马赛克，或仍用标注的旧位置。
+        commitInProgressInteraction()
         guard let selection, selection.width >= 1, selection.height >= 1 else { return nil }
         return (selection, annotations)
     }
 
+    /// 把尚未 mouseUp 的绘制或标注拖动提交到 `annotations`，并清掉拖动态，避免随后的 mouseUp 再提交一次。
+    func commitInProgressInteraction() {
+        switch dragState {
+        case .drawing:
+            finishCurrentAnnotation()
+            dragState = .none
+        case .movingAnnotation, .resizingAnnotation:
+            commitMovingAnnotationIfNeeded()
+            dragState = .none
+        default:
+            break
+        }
+    }
+
+    func commitMovingAnnotationIfNeeded() {
+        if movingAnnotationDidChange, let snapshot = movingAnnotationSnapshot {
+            pushUndoSnapshot(snapshot)
+            if let overlay = movingAnnotationOverlay,
+               let index = annotations.firstIndex(where: { $0.id == overlay.id }) {
+                annotations[index] = overlay
+            }
+        }
+        movingAnnotationSnapshot = nil
+        movingAnnotationOverlay = nil
+        movingAnnotationDidChange = false
+        updateToolbarState()
+    }
+
     func stopEditing() {
         if textEditingBox != nil { cancelTextEditing() }
+    }
+
+    /// 绘制、光标和按下共用：手柄只在选中框足够大、画得出来时才参与命中。
+    /// 水平线 / 竖线 / 单点笔迹的内容盒外扩后仍可能 ≤ 10pt，此时点击笔迹应直接移动。
+    func annotationSelectionBox(_ annotation: Annotation) -> (rect: CGRect, showsHandles: Bool) {
+        let box = annotation.contentBounds.insetBy(dx: -4, dy: -4)
+        return (box, annotation.supportsResize && box.width > 10 && box.height > 10)
+    }
+
+    func annotationResizeHandle(at localPoint: CGPoint, for annotation: Annotation) -> ResizeHandle? {
+        let box = annotationSelectionBox(annotation)
+        return box.showsHandles ? Geometry.handleHit(at: localPoint, in: box.rect, tolerance: 8) : nil
     }
 
     func clampPoint(_ point: CGPoint) -> CGPoint {

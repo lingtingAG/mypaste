@@ -114,13 +114,13 @@ final class Version14Tests: XCTestCase {
             memoryBoard.closeAll()
             try? FileManager.default.removeItem(at: memoryRoot)
         }
-        let memoryPin = memoryBoard.present(
+        let memoryPin = try XCTUnwrap(memoryBoard.present(
             image: Self.makeImage(width: 400, height: 300),
             at: nil,
             screen: screen,
             scale: 2,
             preferredSize: CGSize(width: 80, height: 60)
-        )
+        ))
         let memoryWindow = try XCTUnwrap(memoryPin.window)
         XCTAssertEqual(memoryWindow.frame.size.width, 80, accuracy: 0.5)
         XCTAssertEqual(memoryWindow.frame.size.height, 60, accuracy: 0.5)
@@ -142,14 +142,14 @@ final class Version14Tests: XCTestCase {
             try? FileManager.default.removeItem(at: source)
             try? FileManager.default.removeItem(at: archiveRoot)
         }
-        let archivePin = archiveBoard.present(
+        let archivePin = try XCTUnwrap(archiveBoard.present(
             image: Self.makeImage(width: 400, height: 300),
             at: nil,
             screen: screen,
             scale: 2,
             preferredSize: CGSize(width: 80, height: 60),
             originalFileURL: source
-        )
+        ))
         let archiveWindow = try XCTUnwrap(archivePin.window)
         assertPinDisplayLifecycle(archivePin, window: archiveWindow, originalPixels: 400 * 300)
         waitUntil(5) { archivePin.ownedFileURL?.path.hasPrefix(archiveRoot.path) == true }
@@ -189,13 +189,13 @@ final class Version14Tests: XCTestCase {
             try? FileManager.default.removeItem(at: attachSource)
             try? FileManager.default.removeItem(at: attachRoot)
         }
-        let attachPin = attachBoard.present(
+        let attachPin = try XCTUnwrap(attachBoard.present(
             image: Self.makeImage(width: 200, height: 100),
             at: nil,
             screen: screen,
             scale: 2,
             preferredSize: CGSize(width: 50, height: 25)
-        )
+        ))
         XCTAssertEqual(attachPin.retainedOriginalPixelCount, 200 * 100)
         attachPin.attachOriginalFile(attachSource)
         XCTAssertEqual(attachPin.retainedOriginalPixelCount, 0)
@@ -494,13 +494,13 @@ final class Version14Tests: XCTestCase {
         let (board, pinRoot) = try makeIsolatedBoard()
         defer { try? FileManager.default.removeItem(at: pinRoot) }
         PinBoard.testingAdoptDelay = 0.2
-        let pin = board.present(
+        let pin = try XCTUnwrap(board.present(
             image: Self.makeImage(width: 40, height: 30),
             at: nil,
             screen: screen,
             scale: 2,
             preferredSize: CGSize(width: 40, height: 30)
-        )
+        ))
         pin.closePin()
         XCTAssertEqual(board.count, 0)
         let settled = expectation(description: "迟到的 adopt 文件被清理")
@@ -522,13 +522,13 @@ final class Version14Tests: XCTestCase {
         let store = PinStore(rootURL: root)
         let board = PinBoard(store: store)
         let image = Self.makeImage(width: 32, height: 24)
-        let pin = board.present(
+        let pin = try XCTUnwrap(board.present(
             image: image,
             at: nil,
             screen: screen,
             scale: 2,
             preferredSize: CGSize(width: 32, height: 24)
-        )
+        ))
         waitUntil(5) { pin.ownedFileURL != nil }
         let url = try XCTUnwrap(pin.ownedFileURL)
         store.testingDeleteShouldFail = true
@@ -548,13 +548,13 @@ final class Version14Tests: XCTestCase {
             try? FileManager.default.removeItem(at: pinRoot)
         }
         let image = Self.makeImage(width: 48, height: 32)
-        let pin = board.present(
+        let pin = try XCTUnwrap(board.present(
             image: image,
             at: nil,
             screen: screen,
             scale: 2,
             preferredSize: CGSize(width: 48, height: 32)
-        )
+        ))
         waitUntil(5) { pin.ownedFileURL != nil }
         let url = try XCTUnwrap(pin.ownedFileURL)
         PinImageBacking.testingDecodeDelay = 0.25
@@ -628,13 +628,13 @@ final class Version14Tests: XCTestCase {
         let board = PinBoard(store: store)
         board.persistDebounce = 0.25
         defer { board.closeAll() }
-        let pin = board.present(
+        let pin = try XCTUnwrap(board.present(
             image: Self.makeImage(width: 30, height: 20),
             at: nil,
             screen: screen,
             scale: 2,
             preferredSize: CGSize(width: 30, height: 20)
-        )
+        ))
         waitUntil(5) { pin.ownedFileURL != nil }
         board.flushPersistForTests()
         let manifest = store.manifestURL
@@ -760,6 +760,7 @@ final class Version14Tests: XCTestCase {
         )
         session.canvasRequestPin(canvas)
         XCTAssertEqual(pinned, 0)
+        XCTAssertTrue(ConfirmedWriteTracker.shared.hasPending, "后台合成期间退出也要等贴图交付")
 
         generation.claim()
         let settled = expectation(description: "贴图合成在剪贴板代次更新后仍交付")
@@ -873,9 +874,11 @@ final class Version14Tests: XCTestCase {
         )
         // 贴图窗口立即出现：不能等整图编码（5K 屏要 0.4~1.5s）
         XCTAssertEqual(board.count, 1, "贴图窗口应立即出现，不等整图编码")
+        XCTAssertTrue(ConfirmedWriteTracker.shared.hasPending, "宿主编码 PNG 时不得提前退出")
         // 文件内容随后回填
-        waitUntil(10) { self.pinFiles(in: pinRoot).count == 1 }
+        waitUntil(10) { !ConfirmedWriteTracker.shared.hasPending && !historyStore.entries().isEmpty }
         XCTAssertEqual(self.pinFiles(in: pinRoot).count, 1, "编码完成后应回填贴图文件")
+        XCTAssertNotNil(board.controllers.first?.ownedFileURL)
     }
 
     /// 原图文件缺失的记录：正常清单丢弃并写回，文案说「已从清单移除」；
@@ -985,13 +988,13 @@ final class Version14Tests: XCTestCase {
             try? FileManager.default.removeItem(at: root)
         }
         PinBoard.testingAdoptDelay = 0.5
-        let pin = board.present(
+        let pin = try XCTUnwrap(board.present(
             image: Self.makeImage(width: 40, height: 30),
             at: nil,
             screen: screen,
             scale: 2,
             preferredSize: CGSize(width: 40, height: 30)
-        )
+        ))
         XCTAssertNil(pin.ownedFileURL, "文件还在写，不应已经有落盘文件")
 
         let records = store.loadRecords()
@@ -1012,13 +1015,13 @@ final class Version14Tests: XCTestCase {
             board.closeAll()
             try? FileManager.default.removeItem(at: pinRoot)
         }
-        let pin = board.present(
+        let pin = try XCTUnwrap(board.present(
             image: Self.makeImage(width: 40, height: 30),
             at: nil,
             screen: screen,
             scale: 2,
             preferredSize: CGSize(width: 40, height: 30)
-        )
+        ))
         let view = try XCTUnwrap(pin.window?.contentView as? PinContentView)
         var feedback: String?
         view.hideFeedback = { title, _ in feedback = title }

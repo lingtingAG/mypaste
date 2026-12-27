@@ -214,7 +214,8 @@ extension SelectionCanvasView {
                 in: context,
                 source: source,
                 effectCache: effectCache,
-                quality: .preview
+                quality: .preview,
+                strokePathCache: strokePathCache
             )
         }
         context.restoreGState()
@@ -411,15 +412,14 @@ extension SelectionCanvasView {
         guard tool == .move else { return }
         // 拖动中的文字位置以覆盖层为准：虚线选框必须跟随移动，否则会留在原位置
         guard let annotation = movingAnnotationOverlay ?? selectedAnnotation else { return }
-        let box = annotation.contentBounds
-            .offsetBy(dx: selection.minX, dy: selection.minY)
-            .insetBy(dx: -4, dy: -4)
+        let chrome = annotationSelectionBox(annotation)
+        let box = chrome.rect.offsetBy(dx: selection.minX, dy: selection.minY)
         let outline = NSBezierPath(roundedRect: box, xRadius: 4, yRadius: 4)
         outline.setLineDash([4, 3], count: 2, phase: 0)
         outline.lineWidth = 1.5
         NSColor.controlAccentColor.withAlphaComponent(0.95).setStroke()
         outline.stroke()
-        if annotation.supportsResize, box.width > 10, box.height > 10 {
+        if chrome.showsHandles {
             for rect in Geometry.handleRects(for: box, size: 6).values {
                 let handlePath = NSBezierPath(roundedRect: rect, xRadius: 1, yRadius: 1)
                 NSColor.white.setFill()

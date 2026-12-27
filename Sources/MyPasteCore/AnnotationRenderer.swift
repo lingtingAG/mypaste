@@ -48,7 +48,8 @@ public final class AnnotationEffectCache {
             isBlur: Bool,
             rect: CGRect,
             lineWidth: CGFloat,
-            isPreview: Bool = false
+            isPreview: Bool = false,
+            selectionPixelSize: CGSize = .zero
         ) {
             self.imageID = ObjectIdentifier(image)
             self.originX = origin.x
@@ -58,7 +59,12 @@ public final class AnnotationEffectCache {
             self.rect = rect
             self.lineWidth = lineWidth
             self.isPreview = isPreview
+            self.selectionPixelWidth = selectionPixelSize.width
+            self.selectionPixelHeight = selectionPixelSize.height
         }
+
+        let selectionPixelWidth: CGFloat
+        let selectionPixelHeight: CGFloat
     }
 
     public struct Effect {
@@ -176,7 +182,8 @@ public enum AnnotationRenderer {
         source: RenderSource?,
         effectCache: AnnotationEffectCache? = nil,
         ciContext: CIContext = previewCIContext,
-        quality: Quality = .final
+        quality: Quality = .final,
+        strokePathCache: StrokePathCache? = nil
     ) {
         let color = annotation.color
 
@@ -202,13 +209,14 @@ public enum AnnotationRenderer {
             drawArrow(from: from, to: to, lineWidth: annotation.lineWidth, color: color, in: context)
 
         case let .pen(points):
-            drawSmoothStroke(points, lineWidth: annotation.lineWidth, color: color, in: context)
+            drawSmoothStroke(points, lineWidth: annotation.lineWidth, color: color, cache: strokePathCache, in: context)
 
         case let .marker(points):
             drawSmoothStroke(
                 points,
                 lineWidth: max(8, annotation.lineWidth * 3.6),
                 color: color.withAlpha(0.32),
+                cache: strokePathCache,
                 in: context
             )
 
@@ -222,6 +230,7 @@ public enum AnnotationRenderer {
                 source: source,
                 effectCache: effectCache,
                 quality: quality,
+                strokePathCache: strokePathCache,
                 in: context
             )
 
@@ -252,7 +261,13 @@ public enum AnnotationRenderer {
 
     // MARK: - Primitives
 
-    private static func drawSmoothStroke(_ points: [CGPoint], lineWidth: CGFloat, color: RGBAColor, in context: CGContext) {
+    private static func drawSmoothStroke(
+        _ points: [CGPoint],
+        lineWidth: CGFloat,
+        color: RGBAColor,
+        cache: StrokePathCache?,
+        in context: CGContext
+    ) {
         guard let first = points.first else { return }
         context.setStrokeColor(color.nsColor.cgColor)
         context.setFillColor(color.nsColor.cgColor)
@@ -266,7 +281,7 @@ public enum AnnotationRenderer {
             return
         }
 
-        guard let path = Annotation.smoothStrokePath(points) else { return }
+        guard let path = cache?.smoothPath(for: points) ?? Annotation.smoothStrokePath(points) else { return }
         context.addPath(path)
         context.strokePath()
     }
@@ -433,11 +448,12 @@ public enum AnnotationRenderer {
         source: RenderSource?,
         effectCache: AnnotationEffectCache?,
         quality: Quality = .final,
+        strokePathCache: StrokePathCache? = nil,
         in context: CGContext
     ) {
         guard let source else { return }
         let brushWidth = Annotation.mosaicBrushWidth(lineWidth: lineWidth)
-        guard let clipPath = Annotation.mosaicPath(points, width: brushWidth) else { return }
+        guard let clipPath = Annotation.mosaicPath(points, width: brushWidth, cache: strokePathCache) else { return }
         let bounds = clipPath.boundingBox.insetBy(dx: -1, dy: -1)
         let scale = source.pixelsPerPoint
         let block = CGFloat(mosaicBlockPixels(lineWidth: lineWidth, scale: scale))
@@ -485,7 +501,8 @@ public enum AnnotationRenderer {
                 isBlur: false,
                 rect: rect,
                 lineWidth: lineWidth,
-                isPreview: quality == .preview
+                isPreview: quality == .preview,
+                selectionPixelSize: source.selectionPixelSize
             )
             effect = effectCache.effect(for: key, make: make)
         } else {
@@ -542,7 +559,8 @@ public enum AnnotationRenderer {
                 isBlur: true,
                 rect: rect,
                 lineWidth: lineWidth,
-                isPreview: quality == .preview
+                isPreview: quality == .preview,
+                selectionPixelSize: source.selectionPixelSize
             )
             effect = effectCache.effect(for: key, make: make)
         } else {
@@ -579,8 +597,7 @@ public enum AnnotationRenderer {
             width: expanded.width * scale,
             height: expanded.height * scale
         ).integral
-        let imageBounds = CGRect(x: 0, y: 0, width: source.image.width, height: source.image.height)
-        let clipped = pixelRect.intersection(imageBounds)
+        let clipped = pixelRect.intersection(Self.blurSampleBounds(source))
         guard !clipped.isNull, clipped.width >= 2, clipped.height >= 2 else { return nil }
         guard let crop = source.image.cropping(to: clipped) else { return nil }
 
@@ -617,8 +634,7 @@ public enum AnnotationRenderer {
             width: expanded.width * scale,
             height: expanded.height * scale
         ).integral
-        let imageBounds = CGRect(x: 0, y: 0, width: source.image.width, height: source.image.height)
-        let clipped = pixelRect.intersection(imageBounds)
+        let clipped = pixelRect.intersection(Self.blurSampleBounds(source))
         guard !clipped.isNull, clipped.width >= 2, clipped.height >= 2 else { return nil }
         guard let crop = source.image.cropping(to: clipped) else { return nil }
 
@@ -636,6 +652,13 @@ public enum AnnotationRenderer {
         let clippedLocal = Geometry.pointRect(for: clipped, scale: scale)
             .offsetBy(dx: -source.originInImage.x / scale, dy: -source.originInImage.y / scale)
         return AnnotationEffectCache.Effect(image: blurred, localRect: clippedLocal)
+    }
+
+    /// 模糊采样只取选区内像素：画布源图是整屏，导出源图是裁切后的选区，两边必须同一边界。
+    private static func blurSampleBounds(_ source: RenderSource) -> CGRect {
+        let imageBounds = CGRect(x: 0, y: 0, width: source.image.width, height: source.image.height)
+        let selectionBounds = CGRect(origin: source.originInImage, size: source.selectionPixelSize)
+        return imageBounds.intersection(selectionBounds)
     }
 
     public static func averageColor(of image: CGImage, at point: CGPoint) -> RGBAColor? {

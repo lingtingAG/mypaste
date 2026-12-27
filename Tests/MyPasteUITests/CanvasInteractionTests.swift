@@ -874,10 +874,12 @@ final class CanvasInteractionTests: XCTestCase {
 
         // 缓存位图本身与导出合成器渲染的标注层一致（所见即所得）
         let selection = try XCTUnwrap(canvas.selection)
+        let pixels = Geometry.pixelRect(for: selection, scale: captured.scale)
         let source = RenderSource(
             image: captured.image,
-            originInImage: CGPoint(x: selection.minX * captured.scale, y: selection.minY * captured.scale),
-            pixelsPerPoint: captured.scale
+            originInImage: pixels.origin,
+            pixelsPerPoint: captured.scale,
+            selectionPixelSize: pixels.size
         )
         let cacheImage = try XCTUnwrap(canvas.renderAnnotationCache(
             canvas.annotations,

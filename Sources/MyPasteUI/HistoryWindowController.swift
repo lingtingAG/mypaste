@@ -264,14 +264,23 @@ public final class HistoryWindowController: NSObject, NSWindowDelegate {
     private var reloadGeneration = 0
     private var thumbnails: [String: NSImage] = [:]
     private var thumbnailOrder: [String] = []
-    /// 缩略图缓存上限跟随历史条数上限：每张解码后约 0.36MB（400px），
-    /// 上限固定为 120 时常驻内存会明显高于历史网格的实际需要
-    private var thumbnailCacheLimit: Int {
-        max(20, AppSettings.shared.historyLimit)
-    }
     private var thumbnailLoadGeneration = 0
+    private var pendingThumbnails: [HistoryCardView] = []
+    private var loadingThumbnailID: String?
     private var historyObserver: NSObjectProtocol?
+    private var scrollObserver: NSObjectProtocol?
     private var lastGridWidth: CGFloat = 0
+    /// 缩略图按解码字节限额，避免 200 张卡片把缓存和离屏图片一起撑满。
+    private let thumbnailCacheByteLimit = 32 * 1024 * 1024
+    private var thumbnailCacheBytes = 0
+    /// 测试用：后台缩略图解码次数（关窗后不应继续增加）。
+    private(set) var testingThumbnailDecodeCount = 0
+    /// 测试用：延迟列表扫描，便于关窗后观察晚到结果。
+    static var testingReloadDelay: TimeInterval = 0
+    /// 测试用：当前列表条数。
+    var testingEntryCount: Int { entries.count }
+    /// 测试用：缩略图缓存条数。
+    var testingThumbnailCount: Int { thumbnails.count }
 
     private var cardSize: CGSize { HistoryGridView.cardSize }
     private var gridGap: CGFloat { HistoryGridView.gap }
@@ -286,6 +295,9 @@ public final class HistoryWindowController: NSObject, NSWindowDelegate {
     deinit {
         if let historyObserver {
             NotificationCenter.default.removeObserver(historyObserver)
+        }
+        if let scrollObserver {
+            NotificationCenter.default.removeObserver(scrollObserver)
         }
     }
 
@@ -378,6 +390,16 @@ public final class HistoryWindowController: NSObject, NSWindowDelegate {
         scroll.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(scroll)
         scrollView = scroll
+        scroll.contentView.postsBoundsChangedNotifications = true
+        scrollObserver = NotificationCenter.default.addObserver(
+            forName: NSView.boundsDidChangeNotification,
+            object: scroll.contentView,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.refreshVisibleThumbnails()
+            }
+        }
 
         let grid = HistoryGridView()
         grid.onSelect = { [weak self] index in self?.select(index: index) }
@@ -451,25 +473,34 @@ public final class HistoryWindowController: NSObject, NSWindowDelegate {
         let store = self.store
         reloadGeneration += 1
         let generation = reloadGeneration
+        let delay = Self.testingReloadDelay
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            if delay > 0 { Thread.sleep(forTimeInterval: delay) }
             let entries = store.entries()
             DispatchQueue.main.async {
-                guard let self, self.reloadGeneration == generation else { return }
+                guard let self, self.reloadGeneration == generation, self.window != nil else { return }
                 self.apply(entries: entries, loadThumbnailsSynchronously: false)
             }
         }
     }
 
+    private func cancelThumbnailLoads() {
+        thumbnailLoadGeneration += 1
+        pendingThumbnails.removeAll()
+        loadingThumbnailID = nil
+    }
+
     private func apply(entries: [HistoryEntry], loadThumbnailsSynchronously: Bool) {
         self.entries = entries
-        thumbnailLoadGeneration += 1
+        cancelThumbnailLoads()
         if let selectedEntryID {
             selectedIndex = entries.firstIndex { $0.id == selectedEntryID }
         } else {
             selectedIndex = nil
         }
         gridView?.rebuild(entries: entries) { [weak self] entry in
-            self?.cachedThumbnail(for: entry)
+            // 异步路径先不把缓存图挂到全部卡片上，等 layout 后只给可见范围
+            loadThumbnailsSynchronously ? self?.cachedThumbnail(for: entry) : nil
         }
         gridView?.setSelectedIndex(selectedIndex)
         emptyLabel?.stringValue = Self.emptyStateMessage()
@@ -477,23 +508,17 @@ public final class HistoryWindowController: NSObject, NSWindowDelegate {
         countLabel?.stringValue = entries.isEmpty ? "" : "共 \(entries.count) 张 · 上限 \(AppSettings.shared.historyLimit) 张"
         refreshButtons()
         layoutSubtreeAndGrid(force: true)
-        var cardIndexByID: [String: Int] = [:]
-        cardIndexByID.reserveCapacity(entries.count)
-        for (index, entry) in entries.enumerated() {
-            cardIndexByID[entry.id] = index
-        }
         if loadThumbnailsSynchronously {
-            for entry in entries where thumbnails[entry.id] == nil {
+            for (index, entry) in entries.enumerated() where thumbnails[entry.id] == nil {
                 if let image = Self.loadThumbnailImage(entry) {
                     storeThumbnail(image, for: entry.id)
-                    if let index = cardIndexByID[entry.id],
-                       let cards = gridView?.cards, cards.indices.contains(index) {
+                    if let cards = gridView?.cards, cards.indices.contains(index) {
                         cards[index].thumbnail = image
                     }
                 }
             }
         } else {
-            loadMissingThumbnailsAsync(cardIndexByID: cardIndexByID)
+            refreshVisibleThumbnails()
         }
     }
 
@@ -511,32 +536,76 @@ public final class HistoryWindowController: NSObject, NSWindowDelegate {
     }
 
     private func storeThumbnail(_ image: NSImage, for id: String) {
+        if let previous = thumbnails[id] {
+            thumbnailCacheBytes = max(0, thumbnailCacheBytes - Self.decodedByteCount(previous))
+        }
         thumbnails[id] = image
+        thumbnailCacheBytes += Self.decodedByteCount(image)
         if thumbnailOrder.last != id {
             thumbnailOrder.removeAll { $0 == id }
             thumbnailOrder.append(id)
         }
-        while thumbnailOrder.count > thumbnailCacheLimit, let oldest = thumbnailOrder.first {
+        while thumbnailCacheBytes > thumbnailCacheByteLimit, let oldest = thumbnailOrder.first {
             thumbnailOrder.removeFirst()
-            thumbnails.removeValue(forKey: oldest)
+            if let removed = thumbnails.removeValue(forKey: oldest) {
+                thumbnailCacheBytes = max(0, thumbnailCacheBytes - Self.decodedByteCount(removed))
+            }
         }
     }
 
-    private func loadMissingThumbnailsAsync(cardIndexByID: [String: Int]) {
+    private static func decodedByteCount(_ image: NSImage) -> Int {
+        var rect = CGRect(origin: .zero, size: image.size)
+        if let cgImage = image.cgImage(forProposedRect: &rect, context: nil, hints: nil) {
+            return cgImage.bytesPerRow * cgImage.height
+        }
+        return Int(image.size.width * image.size.height * 4)
+    }
+
+    /// 首屏加前后各一屏：只给可见范围解码，离屏卡片释放图片，缓存仍按字节限额保留。
+    private func refreshVisibleThumbnails() {
+        guard window != nil, let gridView, let scrollView else { return }
+        let visible = scrollView.contentView.bounds
+        let prefetch = visible.insetBy(dx: 0, dy: -visible.height)
+        var visibleCards: [HistoryCardView] = []
+        pendingThumbnails.removeAll(keepingCapacity: true)
+        for card in gridView.cards {
+            if card.frame.intersects(prefetch) {
+                guard card.thumbnail == nil, card.entry.id != loadingThumbnailID else { continue }
+                if let cached = cachedThumbnail(for: card.entry) {
+                    card.thumbnail = cached
+                } else if card.frame.intersects(visible) {
+                    visibleCards.append(card)
+                } else {
+                    pendingThumbnails.append(card)
+                }
+            } else if card.thumbnail != nil {
+                card.thumbnail = nil
+            }
+        }
+        pendingThumbnails.append(contentsOf: visibleCards.reversed())
+        loadNextThumbnail()
+    }
+
+    /// 滚动时只替换等待列表。在途任务返回后按最新视口决定是否挂图，再派发下一张。
+    private func loadNextThumbnail() {
+        guard loadingThumbnailID == nil, let card = pendingThumbnails.popLast() else { return }
         let generation = thumbnailLoadGeneration
-        let pending = entries.filter { thumbnails[$0.id] == nil }
-        guard !pending.isEmpty else { return }
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            for entry in pending {
-                guard let image = Self.loadThumbnailImage(entry) else { continue }
-                DispatchQueue.main.async {
-                    guard let self, self.thumbnailLoadGeneration == generation else { return }
+        let entry = card.entry
+        loadingThumbnailID = entry.id
+        testingThumbnailDecodeCount += 1
+        DispatchQueue.global(qos: .utility).async { [weak self, weak card] in
+            let image = Self.loadThumbnailImage(entry)
+            DispatchQueue.main.async {
+                guard let self, self.thumbnailLoadGeneration == generation,
+                      let visible = self.scrollView?.contentView.bounds else { return }
+                self.loadingThumbnailID = nil
+                if let image {
                     self.storeThumbnail(image, for: entry.id)
-                    if let index = cardIndexByID[entry.id],
-                       let cards = self.gridView?.cards, cards.indices.contains(index) {
-                        cards[index].thumbnail = image
+                    if let card, card.frame.intersects(visible.insetBy(dx: 0, dy: -visible.height)) {
+                        card.thumbnail = image
                     }
                 }
+                self.loadNextThumbnail()
             }
         }
     }
@@ -581,20 +650,46 @@ public final class HistoryWindowController: NSObject, NSWindowDelegate {
     @objc private func copySelected() {
         guard let entry = selectedEntry else { return }
         let token = ExportGeneration.shared.claim()
-        loadImage(entry) { image in
-            guard let image else { return }
-            guard ExportGeneration.shared.isCurrent(token) else { return }
-            PasteboardWriter.writeImage(image)
-            if AppSettings.shared.playSound {
-                NSSound(named: "Tink")?.play()
+        let url = entry.url
+        DispatchQueue.global(qos: .userInitiated).async {
+            let data = try? Data(contentsOf: url, options: .mappedIfSafe)
+            DispatchQueue.main.async {
+                guard ExportGeneration.shared.isCurrent(token) else { return }
+                guard let data, !data.isEmpty else {
+                    AppNotice.show(
+                        title: "复制失败",
+                        detail: "历史原图已缺失或无法读取。",
+                        duration: 2.5,
+                        dedupe: false
+                    )
+                    return
+                }
+                // 历史库始终存 PNG：复制时持有这份字节，随后删除原文件也不影响粘贴。
+                guard PasteboardWriter.writePNGData(data) else {
+                    AppNotice.show(
+                        title: "复制失败",
+                        detail: "历史原图无法解码。",
+                        duration: 2.5,
+                        dedupe: false
+                    )
+                    return
+                }
+                if AppSettings.shared.playSound {
+                    NSSound(named: "Tink")?.play()
+                }
             }
         }
     }
 
     @objc private func pinSelected() {
         guard let entry = selectedEntry else { return }
-        loadImage(entry) { [weak self] image in
-            guard let self, let image else { return }
+        ConfirmedWriteTracker.shared.begin()
+        loadImage(entry) { image in
+            defer { ConfirmedWriteTracker.shared.end(failed: image == nil) }
+            guard let image else {
+                AppNotice.show(title: "贴图失败", detail: "历史原图已缺失或无法读取。", duration: 2.5, dedupe: false)
+                return
+            }
             let mouse = NSEvent.mouseLocation
             guard let screen = NSScreen.screens.first(where: { $0.visibleFrame.contains(mouse) })
                 ?? NSScreen.main
@@ -629,6 +724,7 @@ public final class HistoryWindowController: NSObject, NSWindowDelegate {
                 return
             }
             // 解码与编码都在后台执行，避免大图阻塞主线程
+            ConfirmedWriteTracker.shared.begin()
             DispatchQueue.global(qos: .userInitiated).async {
                 var failure: Error?
                 do {
@@ -640,6 +736,7 @@ public final class HistoryWindowController: NSObject, NSWindowDelegate {
                     failure = error
                 }
                 DispatchQueue.main.async {
+                    ConfirmedWriteTracker.shared.end(failed: failure != nil)
                     guard let failure else { return }
                     Self.presentSaveError(failure, window: window)
                 }
@@ -675,6 +772,7 @@ public final class HistoryWindowController: NSObject, NSWindowDelegate {
             self?.selectedEntryID = nil
             self?.thumbnails.removeAll()
             self?.thumbnailOrder.removeAll()
+            self?.thumbnailCacheBytes = 0
             self?.store.clear(onError: { [weak self] error in self?.presentHistoryError(error) })
         }
     }
@@ -757,13 +855,20 @@ public final class HistoryWindowController: NSObject, NSWindowDelegate {
 
     public func windowDidResize(_ notification: Notification) {
         layoutSubtreeAndGrid(force: true)
+        refreshVisibleThumbnails()
     }
 
     public func windowWillClose(_ notification: Notification) {
         entries.removeAll()
         thumbnails.removeAll()
         thumbnailOrder.removeAll()
-        thumbnailLoadGeneration += 1
+        thumbnailCacheBytes = 0
+        reloadGeneration += 1
+        cancelThumbnailLoads()
+        if let scrollObserver {
+            NotificationCenter.default.removeObserver(scrollObserver)
+            self.scrollObserver = nil
+        }
         if let grid = gridView {
             grid.cards.forEach { $0.removeFromSuperview() }
             grid.cards.removeAll()

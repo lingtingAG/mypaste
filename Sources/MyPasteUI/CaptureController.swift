@@ -63,14 +63,15 @@ public final class CaptureController {
             let captured = try await self.environment.service.captureScreen(under: NSEvent.mouseLocation)
             guard self.isCurrentCapture(generation) else { return }
             self.exportGeneration.claim()
-            PasteboardWriter.writeImage(captured.image, to: self.environment.pasteboard)
+            let encoder = SharedPNGEncoder(image: captured.image)
+            PasteboardWriter.writeImage(captured.image, encoder: encoder, to: self.environment.pasteboard)
             let result = CaptureResult(
                 image: captured.image,
                 screen: captured.screen,
                 screenRect: captured.screen.frame,
                 scale: captured.scale
             )
-            self.archive(result, autoSave: autoSave)
+            self.archive(result, autoSave: autoSave, encoder: encoder)
             self.playSound()
             AppNotice.show(title: "已截取全屏并复制", duration: 1.8, dedupe: false)
         }
@@ -158,16 +159,29 @@ public final class CaptureController {
 
     private func presentSession(screens: [CapturedScreen], mode: CaptureInteractionMode) {
         guard session == nil else { return }
-        let newSession = CaptureSession(
+        let newSession = makeSession(screens: screens, mode: mode)
+        session = newSession
+        newSession.start()
+    }
+
+    func makeSession(screens: [CapturedScreen], mode: CaptureInteractionMode) -> CaptureSession {
+        CaptureSession(
             capturedScreens: screens,
             mode: mode,
             callbacks: CaptureSession.Callbacks(
                 onCopy: { [weak self] result in
                     guard let self else { return }
-                    PasteboardWriter.writeImage(result.image, to: self.environment.pasteboard)
-                    self.archive(result, autoSave: true)
+                    let encoder = SharedPNGEncoder(image: result.image)
+                    PasteboardWriter.writeImage(result.image, encoder: encoder, to: self.environment.pasteboard)
+                    self.archive(result, autoSave: true, encoder: encoder)
                     self.playSound()
                     AppNotice.show(title: "已复制到剪贴板", duration: 1.8, dedupe: false)
+                },
+                onCopyOnly: { [weak self] result in
+                    guard let self else { return }
+                    PasteboardWriter.writeImage(result.image, to: self.environment.pasteboard)
+                    self.playSound()
+                    AppNotice.show(title: "已复制到剪贴板", detail: "本次未写入历史记录", duration: 1.8, dedupe: false)
                 },
                 onPin: { [weak self] result in
                     guard let self else { return }
@@ -200,8 +214,6 @@ public final class CaptureController {
             ),
             exportGeneration: exportGeneration
         )
-        session = newSession
-        newSession.start()
     }
 
     private func ensurePermission() -> Bool {
@@ -250,13 +262,19 @@ public final class CaptureController {
     /// 贴图窗口先出现（不等整图编码，5K 屏编码要 0.4~1.5s），
     /// 编码在后台完成后再回填贴图文件，历史库复用同一份字节。
     func presentPin(_ result: CaptureResult) {
-        let pin = pinBoard?.present(
-            image: result.image,
-            at: result.screenRect,
-            screen: result.screen,
-            scale: result.scale,
-            waitsForHostPNG: true
-        )
+        let pin: PinWindowController?
+        if let pinBoard {
+            guard let presented = pinBoard.present(
+                image: result.image,
+                at: result.screenRect,
+                screen: result.screen,
+                scale: result.scale,
+                waitsForHostPNG: true
+            ) else { return }
+            pin = presented
+        } else {
+            pin = nil
+        }
         playSound()
         AppNotice.show(title: "已贴图", duration: 1.8, dedupe: false)
 
@@ -266,16 +284,19 @@ public final class CaptureController {
         }
         let image = result.image
         let box = CaptureResultBox(result)
-        DispatchQueue.global(qos: .utility).async { [weak self] in
+        ConfirmedWriteTracker.shared.begin()
+        DispatchQueue.global(qos: .utility).async {
             PinEncodeCounter.increment("capture")
             guard let png = ImageExporter.pngData(image) else {
                 DispatchQueue.main.async {
-                    self?.presentArchiveError(ImageExporter.ExportError.encodingFailed)
+                    ConfirmedWriteTracker.shared.end(failed: true)
+                    self.presentArchiveError(ImageExporter.ExportError.encodingFailed)
                 }
                 return
             }
             DispatchQueue.main.async {
-                self?.finishPin(box.result, pin: pin, pngData: png)
+                self.finishPin(box.result, pin: pin, pngData: png)
+                ConfirmedWriteTracker.shared.end()
             }
         }
     }
@@ -292,7 +313,8 @@ public final class CaptureController {
 
     private func archive(
         _ result: CaptureResult,
-        autoSave: Bool
+        autoSave: Bool,
+        encoder: SharedPNGEncoder? = nil
     ) {
         // @MainActor 属性不能从后台队列读取，先取成局部引用再传入闭包
         let settings = environment.settings
@@ -310,18 +332,11 @@ public final class CaptureController {
         let reusablePNG = result.reusablePNGData
         DispatchQueue.global(qos: .utility).async { [weak self] in
             // PNG 只编码一次，历史记录与自动保存复用同一份数据
-            let png: Data
-            if let reusablePNG {
-                png = reusablePNG
-            } else {
-                PinEncodeCounter.increment("capture")
-                guard let encoded = ImageExporter.pngData(image) else {
-                    DispatchQueue.main.async {
-                        self?.presentArchiveError(ImageExporter.ExportError.encodingFailed)
-                    }
-                    return
+            guard let png = reusablePNG ?? (encoder ?? SharedPNGEncoder(image: image)).pngData() else {
+                DispatchQueue.main.async {
+                    self?.presentArchiveError(ImageExporter.ExportError.encodingFailed)
                 }
-                png = encoded
+                return
             }
             // PNG 自动保存可复用历史原图（clone / 硬链接），其余格式仍需按格式编码
             let reuseHistoryFile = shouldAutoSave && format == .png

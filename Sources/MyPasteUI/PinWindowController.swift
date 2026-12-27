@@ -743,14 +743,16 @@ public final class PinWindowController: NSWindowController, NSWindowDelegate {
         frame: CGRect,
         originalText: String?,
         persistenceID: UUID,
-        initialDisplaySize: CGSize? = nil
+        initialDisplaySize: CGSize? = nil,
+        prepareDisplay: Bool = true
     ) {
         let panel = Self.makePanel(frame: frame)
         let backing = PinImageBacking(
             fileURL: fileURL,
             pixelSize: pixelSize,
             pointSize: frame.size,
-            backingScale: panel.backingScaleFactor
+            backingScale: panel.backingScaleFactor,
+            prepareDisplay: prepareDisplay
         )
         self.init(
             panel: panel,

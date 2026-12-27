@@ -98,7 +98,7 @@ final class Version13Tests: XCTestCase {
         let keyCodes: [Character: UInt16] = [
             "s": 1, "d": 2, "f": 3, "z": 6, "c": 8, "b": 11, "e": 14, "r": 15,
             "t": 17, "u": 32, "i": 34, "p": 35, "n": 45, "j": 38, "k": 40, "g": 5,
-            "l": 37,
+            "l": 37, "y": 16,
         ]
         // 与菜单共享且动作一致：复制 / 撤销 / 重做
         let sharedWithSameAction: Set<String> = [

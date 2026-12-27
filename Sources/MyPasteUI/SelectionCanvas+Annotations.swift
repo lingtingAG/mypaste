@@ -98,6 +98,7 @@ extension SelectionCanvasView {
         if let stroke = makeStrokeAnnotation() {
             strokePoints = nil
             strokeTool = nil
+            strokePathCache.reset()
             annotation = stroke
         } else if let current = currentAnnotation {
             currentAnnotation = nil
@@ -247,6 +248,14 @@ extension SelectionCanvasView {
             return
         }
         session?.canvasRequestCopy(self)
+    }
+
+    func requestCopyOnly() {
+        guard hasUsableSelection else {
+            showToast("请先选择区域")
+            return
+        }
+        session?.canvasRequestCopyOnly(self)
     }
 
     func requestSave() {

@@ -193,10 +193,12 @@ final class CanvasDirtyRectTests: XCTestCase {
             color: .red,
             lineWidth: 12
         )
+        let pixels = Geometry.pixelRect(for: selection, scale: captured.scale)
         let source = RenderSource(
             image: captured.image,
-            originInImage: Geometry.pixelRect(for: selection, scale: captured.scale).origin,
-            pixelsPerPoint: captured.scale
+            originInImage: pixels.origin,
+            pixelsPerPoint: captured.scale,
+            selectionPixelSize: pixels.size
         )
         let tile = try XCTUnwrap(canvas.renderAnnotationTile([marker], selection: selection, source: source))
         let tileHeightPoints = CGFloat(tile.image.height) / captured.scale

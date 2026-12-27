@@ -821,6 +821,23 @@ final class CoreTests: XCTestCase {
         }
     }
 
+    func testStrokePathCacheMatchesFullRebuildAsPointsGrow() throws {
+        let cache = StrokePathCache()
+        var points: [CGPoint] = [CGPoint(x: 10, y: 10)]
+        for step in 1..<40 {
+            points.append(CGPoint(x: 10 + CGFloat(step) * 3, y: 10 + CGFloat((step * 7) % 25)))
+            let cached = try XCTUnwrap(cache.smoothPath(for: points))
+            let rebuilt = try XCTUnwrap(Annotation.smoothStrokePath(points))
+            XCTAssertEqual(cached, rebuilt, "点数 \(points.count) 时整条曲线都应一致")
+        }
+        points[points.count - 3].y += 100
+        XCTAssertEqual(cache.smoothPath(for: points), Annotation.smoothStrokePath(points), "前缀末段还依赖交界点")
+        cache.reset()
+        let fresh = try XCTUnwrap(cache.smoothPath(for: [CGPoint(x: 0, y: 0), CGPoint(x: 8, y: 4), CGPoint(x: 16, y: 0)]))
+        let rebuilt = try XCTUnwrap(Annotation.smoothStrokePath([CGPoint(x: 0, y: 0), CGPoint(x: 8, y: 4), CGPoint(x: 16, y: 0)]))
+        XCTAssertEqual(fresh.boundingBox, rebuilt.boundingBox)
+    }
+
     func testMosaicEffectClipsLocalRectToImageBounds() throws {
         let image = try makeTestImage(width: 40, height: 40)
         let source = RenderSource(image: image, originInImage: .zero, pixelsPerPoint: 2)

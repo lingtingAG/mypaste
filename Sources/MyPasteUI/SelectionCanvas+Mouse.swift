@@ -127,6 +127,7 @@ extension SelectionCanvasView {
             dragState = .drawing(start: local)
             strokePoints = [local]
             strokeTool = tool
+            strokePathCache.reset()
             currentAnnotation = nil
             needsDisplay = true
         case .rectangle, .ellipse, .arrow, .blur:
@@ -284,18 +285,8 @@ extension SelectionCanvasView {
             updateToolbarState()
 
         case .movingAnnotation, .resizingAnnotation:
-            if movingAnnotationDidChange, let snapshot = movingAnnotationSnapshot {
-                pushUndoSnapshot(snapshot)
-                // 拖动结束才落到已提交集合：整场拖动只重建一次标注位图
-                if let overlay = movingAnnotationOverlay,
-                   let index = annotations.firstIndex(where: { $0.id == overlay.id }) {
-                    annotations[index] = overlay
-                }
-            }
-            movingAnnotationSnapshot = nil
-            movingAnnotationOverlay = nil
-            movingAnnotationDidChange = false
-            updateToolbarState()
+            // 拖动结束才落到已提交集合：整场拖动只重建一次标注位图
+            commitMovingAnnotationIfNeeded()
 
         case .drawing:
             finishCurrentAnnotation()
@@ -320,6 +311,7 @@ extension SelectionCanvasView {
             currentAnnotation = nil
             strokePoints = nil
             strokeTool = nil
+            strokePathCache.reset()
             needsDisplay = true
             return
         }
@@ -329,8 +321,8 @@ extension SelectionCanvasView {
 
     func handleMoveToolMouseDown(at point: CGPoint, event: NSEvent) {
         let local = localPoint(point)
-        if let selected = selectedAnnotation, selected.supportsResize,
-           let handle = Geometry.handleHit(at: local, in: selected.contentBounds, tolerance: 8) {
+        if let selected = selectedAnnotation,
+           let handle = annotationResizeHandle(at: local, for: selected) {
             dragState = .resizingAnnotation(
                 id: selected.id,
                 handle: handle,

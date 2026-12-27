@@ -81,6 +81,8 @@ public final class ExportGeneration: @unchecked Sendable {
 public final class CaptureSession {
     public struct Callbacks {
         public var onCopy: (CaptureResult) -> Void
+        /// 仅复制到剪贴板：不写历史、不自动保存。
+        public var onCopyOnly: (CaptureResult) -> Void
         public var onPin: (CaptureResult) -> Void
         public var onSaved: (CaptureResult, URL) -> Void
         /// 保存写盘失败：会话已结束，宿主必须在此复位自身状态（不能只依赖 onSaved/onCancel）
@@ -93,6 +95,7 @@ public final class CaptureSession {
 
         public init(
             onCopy: @escaping (CaptureResult) -> Void,
+            onCopyOnly: @escaping (CaptureResult) -> Void = { _ in },
             onPin: @escaping (CaptureResult) -> Void,
             onSaved: @escaping (CaptureResult, URL) -> Void,
             onSaveFailed: @escaping (Error) -> Void,
@@ -101,6 +104,7 @@ public final class CaptureSession {
             onClosed: @escaping () -> Void
         ) {
             self.onCopy = onCopy
+            self.onCopyOnly = onCopyOnly
             self.onPin = onPin
             self.onSaved = onSaved
             self.onSaveFailed = onSaveFailed
@@ -262,6 +266,10 @@ public final class CaptureSession {
         finishExport(from: canvas, then: callbacks.onCopy, joinsClipboardGeneration: true)
     }
 
+    public func canvasRequestCopyOnly(_ canvas: SelectionCanvasView) {
+        finishExport(from: canvas, then: callbacks.onCopyOnly, joinsClipboardGeneration: true)
+    }
+
     public func canvasRequestPin(_ canvas: SelectionCanvasView) {
         finishExport(from: canvas, then: callbacks.onPin, joinsClipboardGeneration: false)
     }
@@ -304,6 +312,7 @@ public final class CaptureSession {
                 // 先结束会话再合成/写盘：面板只需要选区快照，不必先在主线程合成整图
                 let callbacks = self.callbacks
                 let jpegQuality = AppSettings.shared.jpegQuality
+                ConfirmedWriteTracker.shared.begin()
                 self.close()
                 Self.composeQueue.async {
                     guard let image = ImageComposer.compose(
@@ -313,6 +322,7 @@ public final class CaptureSession {
                         annotations: export.annotations
                     ) else {
                         DispatchQueue.main.async {
+                            ConfirmedWriteTracker.shared.end(failed: true)
                             callbacks.onSaveFailed(ImageExporter.ExportError.composeFailed)
                         }
                         return
@@ -321,6 +331,7 @@ public final class CaptureSession {
                         // write 返回已编码数据：历史库复用同一份 PNG，不再二次编码整图
                         let data = try ImageExporter.write(image, to: url, jpegQuality: jpegQuality)
                         DispatchQueue.main.async {
+                            ConfirmedWriteTracker.shared.end()
                             var saved = CaptureResult(
                                 image: image,
                                 screen: export.screen,
@@ -332,6 +343,7 @@ public final class CaptureSession {
                         }
                     } catch {
                         DispatchQueue.main.async {
+                            ConfirmedWriteTracker.shared.end(failed: true)
                             callbacks.onSaveFailed(error)
                         }
                     }
@@ -411,6 +423,8 @@ public final class CaptureSession {
             return
         }
         // close() 会释放画布；合成只使用上面拍下的图像和标注，回调里不能再碰 canvas
+        // 贴图合成 → PNG 编码 → 文件写入在主线程交接，下一阶段登记后才能结束上一阶段。
+        if !joinsClipboardGeneration { ConfirmedWriteTracker.shared.begin() }
         close()
         Self.composeQueue.async {
             if Self.testingComposeDelay > 0 {
@@ -423,6 +437,9 @@ public final class CaptureSession {
                 annotations: export.annotations
             )
             DispatchQueue.main.async {
+                defer {
+                    if !joinsClipboardGeneration { ConfirmedWriteTracker.shared.end(failed: image == nil) }
+                }
                 // 复制可被更新的剪贴板写入取消；贴图交付不走剪贴板代次
                 if let token, !generation.isCurrent(token) { return }
                 // CaptureResult 持有 NSScreen，在主线程组装

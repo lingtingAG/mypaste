@@ -67,6 +67,22 @@ final class PinImageBacking {
         return lastThumbnailMaxPixelSize
     }
 
+    /// 测试用：显示位图解码次数。隐藏贴图恢复后应为 0。
+    static var testingDisplayDecodeCount: Int {
+        probeLock.lock()
+        defer { probeLock.unlock() }
+        return displayDecodeCount
+    }
+
+    static func testingResetDisplayDecodeCount() {
+        probeLock.lock()
+        displayDecodeCount = 0
+        lastThumbnailMaxPixelSize = 0
+        probeLock.unlock()
+    }
+
+    private static var displayDecodeCount = 0
+
     init(
         image: CGImage,
         pointSize: CGSize,
@@ -86,11 +102,20 @@ final class PinImageBacking {
     }
 
     /// 恢复路径：只读像素尺寸，不在主线程解码全分辨率原图。
-    init(fileURL: URL, pixelSize: CGSize, pointSize: CGSize, backingScale: CGFloat) {
+    /// `prepareDisplay == false` 用于隐藏贴图：只保留元数据，首次显示再解码。
+    init(
+        fileURL: URL,
+        pixelSize: CGSize,
+        pointSize: CGSize,
+        backingScale: CGFloat,
+        prepareDisplay: Bool = true
+    ) {
         self.originalPixelSize = pixelSize
         self.originalFileURL = fileURL
         self.plannedFileURL = fileURL
-        rebuildDisplay(pointSize: pointSize, backingScale: backingScale)
+        if prepareDisplay {
+            rebuildDisplay(pointSize: pointSize, backingScale: backingScale)
+        }
     }
 
     func attachOriginalFile(_ url: URL) {
@@ -239,17 +264,27 @@ final class PinImageBacking {
     }
 
     func writeOriginal(to url: URL, completion: @escaping (Error?) -> Void) {
+        ConfirmedWriteTracker.shared.begin()
         withOriginalImage { image in
             guard let image else {
-                DispatchQueue.main.async { completion(ImageExporter.ExportError.decodeFailed) }
+                DispatchQueue.main.async {
+                    ConfirmedWriteTracker.shared.end(failed: true)
+                    completion(ImageExporter.ExportError.decodeFailed)
+                }
                 return
             }
             DispatchQueue.global(qos: .userInitiated).async {
                 do {
                     try ImageExporter.write(image, to: url, jpegQuality: AppSettings.shared.jpegQuality)
-                    DispatchQueue.main.async { completion(nil) }
+                    DispatchQueue.main.async {
+                        ConfirmedWriteTracker.shared.end()
+                        completion(nil)
+                    }
                 } catch {
-                    DispatchQueue.main.async { completion(error) }
+                    DispatchQueue.main.async {
+                        ConfirmedWriteTracker.shared.end(failed: true)
+                        completion(error)
+                    }
                 }
             }
         }
@@ -352,6 +387,9 @@ final class PinImageBacking {
     /// 恢复多张贴图时内存尖峰明显。
     private static func decodeDisplayImage(_ url: URL, width: Int, height: Int) -> CGImage? {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        probeLock.lock()
+        displayDecodeCount += 1
+        probeLock.unlock()
         guard let thumbnail = decodeThumbnail(source, maxPixel: max(width, height)) else {
             return nil
         }

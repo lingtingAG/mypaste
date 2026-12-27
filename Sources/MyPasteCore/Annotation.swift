@@ -308,7 +308,7 @@ public struct Annotation: Identifiable, Equatable, Sendable {
     }
 
     /// 渲染与命中共用平滑后的笔迹；转弯处的控制点不一定落在笔迹上。
-    static func mosaicPath(_ points: [CGPoint], width: CGFloat) -> CGPath? {
+    static func mosaicPath(_ points: [CGPoint], width: CGFloat, cache: StrokePathCache? = nil) -> CGPath? {
         guard let first = points.first else { return nil }
         if points.count == 1 {
             return CGPath(
@@ -316,7 +316,8 @@ public struct Annotation: Identifiable, Equatable, Sendable {
                 transform: nil
             )
         }
-        return smoothStrokePath(points)?.copy(
+        let stroke = cache?.smoothPath(for: points) ?? smoothStrokePath(points)
+        return stroke?.copy(
             strokingWithWidth: width, lineCap: .round, lineJoin: .round, miterLimit: 10
         )
     }
@@ -325,19 +326,21 @@ public struct Annotation: Identifiable, Equatable, Sendable {
         guard let first = points.first else { return nil }
         let path = CGMutablePath()
         path.move(to: first)
+        appendSmoothStroke(points, to: path, from: 1)
+        return path
+    }
+
+    /// 把平滑曲线从 `from` 追加到已有路径。`from == 1` 时写出整条笔迹。
+    static func appendSmoothStroke(_ points: [CGPoint], to path: CGMutablePath, from: Int) {
         if points.count == 2 {
-            path.addLine(to: points[1])
-        } else if points.count > 2 {
-            for index in 1..<(points.count - 1) {
-                let mid = CGPoint(
-                    x: (points[index].x + points[index + 1].x) / 2,
-                    y: (points[index].y + points[index + 1].y) / 2
-                )
-                path.addQuadCurve(to: mid, control: points[index])
-            }
+            if from <= 1 { path.addLine(to: points[1]) }
+            return
+        }
+        guard points.count > 2 else { return }
+        appendSmoothStrokePrefix(points, to: path, from: from, upTo: points.count - 1)
+        if from <= points.count - 2 {
             path.addQuadCurve(to: points[points.count - 1], control: points[points.count - 2])
         }
-        return path
     }
 
     /// 不含线宽外扩的几何包围盒，用于选中后的移动 / 缩放。
@@ -447,6 +450,62 @@ public struct Annotation: Identifiable, Equatable, Sendable {
 
     private static func mapRect(_ rect: CGRect, _ transform: (CGPoint) -> CGPoint) -> CGRect {
         Geometry.normalizedRect(from: transform(rect.origin), to: transform(CGPoint(x: rect.maxX, y: rect.maxY)))
+    }
+}
+
+/// 只供单次拖笔的追加式预览使用；新笔画开始或替换点列时必须 reset。
+/// 不持有画布的点数组，否则每次 append 都会触发整条笔迹的写时复制。
+public final class StrokePathCache {
+    private var prefix: CGMutablePath?
+    private var stableCount = 0
+    private var boundary: CGPoint?
+
+    public init() {}
+
+    public func reset() {
+        prefix = nil
+        stableCount = 0
+        boundary = nil
+    }
+
+    func smoothPath(for points: [CGPoint]) -> CGPath? {
+        guard let first = points.first else { return nil }
+        if points.count < 6 {
+            reset()
+            return Annotation.smoothStrokePath(points)
+        }
+        let nextStable = points.count - 3
+        // 最后一段的终点是 points[stableCount - 1] 与 points[stableCount] 的中点。
+        if prefix == nil || nextStable < stableCount || points[stableCount] != boundary {
+            let built = CGMutablePath()
+            built.move(to: first)
+            prefix = built
+            stableCount = 1
+        }
+        guard let prefix else { return nil }
+        Annotation.appendSmoothStrokePrefix(points, to: prefix, from: stableCount, upTo: nextStable)
+        stableCount = nextStable
+        boundary = points[stableCount]
+        guard let path = prefix.mutableCopy() else { return nil }
+        Annotation.appendSmoothStroke(points, to: path, from: stableCount)
+        return path
+    }
+}
+
+extension Annotation {
+    /// 只追加稳定前缀曲线，停在 `upTo` 之前，不写最终落到末点的那一段。
+    static func appendSmoothStrokePrefix(_ points: [CGPoint], to path: CGMutablePath, from: Int, upTo: Int) {
+        guard points.count > 2, upTo > 1 else { return }
+        let start = max(1, from)
+        let end = min(upTo, points.count - 1)
+        guard start < end else { return }
+        for index in start..<end {
+            let mid = CGPoint(
+                x: (points[index].x + points[index + 1].x) / 2,
+                y: (points[index].y + points[index + 1].y) / 2
+            )
+            path.addQuadCurve(to: mid, control: points[index])
+        }
     }
 }
 

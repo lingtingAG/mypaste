@@ -163,10 +163,12 @@ final class PerformanceRegressionTests: XCTestCase {
             lineWidth: 4,
             withToolbar: false
         )
+        let pixels = Geometry.pixelRect(for: selection, scale: captured.scale)
         let source = RenderSource(
             image: captured.image,
-            originInImage: Geometry.pixelRect(for: selection, scale: captured.scale).origin,
-            pixelsPerPoint: captured.scale
+            originInImage: pixels.origin,
+            pixelsPerPoint: captured.scale,
+            selectionPixelSize: pixels.size
         )
         let committed = try XCTUnwrap(canvas.committedAnnotationLayer(for: selection, visibleAnnotations: [blur]))
         let direct = try XCTUnwrap(canvas.renderAnnotationCache([blur], selection: selection, source: source))

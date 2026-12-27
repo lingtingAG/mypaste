@@ -27,7 +27,8 @@ ALLOWLIST = {
     "windowDidChangeScreen", "windowDidChangeBackingProperties",
     "windowDidResignKey", "menuNeedsUpdate", "controlTextDidChange",
     "applicationWillFinishLaunching", "applicationDidFinishLaunching",
-    "applicationWillTerminate", "applicationShouldTerminateAfterLastWindowClosed",
+    "applicationWillTerminate", "applicationShouldTerminate",
+    "applicationShouldTerminateAfterLastWindowClosed",
     "applicationShouldHandleReopen", "pasteboardFinishedWithDataProvider",
     "drawSelection", "finish", "body", "id", "init", "main",
 }

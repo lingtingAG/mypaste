@@ -113,7 +113,7 @@ final class Version12Tests: XCTestCase {
         )
     }
 
-    func testPinBoardEvictsOldestAtLimit() throws {
+    func testPinBoardReplacesOnlyChosenPinAtLimit() throws {
         AppSettings.shared.pinLimit = 5
         let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
         let (board, pinRoot) = try makeIsolatedBoard()
@@ -122,10 +122,14 @@ final class Version12Tests: XCTestCase {
             try? FileManager.default.removeItem(at: pinRoot)
         }
         let image = try makeImage()
-        for _ in 0..<7 {
+        for _ in 0..<5 {
             board.present(image: image, at: nil, screen: screen, scale: 2)
         }
+        let before = board.controllers.map(\.persistenceID)
+        board.onPinLimitReached = { $0[2] }
+        let newPin = try XCTUnwrap(board.present(image: image, at: nil, screen: screen, scale: 2))
         XCTAssertEqual(board.count, 5)
+        XCTAssertEqual(board.controllers.map(\.persistenceID), before.filter { $0 != before[2] } + [newPin.persistenceID])
     }
 
     func testInteractiveResizeDefersHighQualityRedraw() throws {
@@ -135,7 +139,7 @@ final class Version12Tests: XCTestCase {
             board.closeAll()
             try? FileManager.default.removeItem(at: pinRoot)
         }
-        let pin = board.present(image: try makeImage(), at: nil, screen: screen, scale: 2)
+        let pin = try XCTUnwrap(board.present(image: try makeImage(), at: nil, screen: screen, scale: 2))
         let view = try XCTUnwrap(pin.window?.contentView)
         XCTAssertEqual(view.layerContentsRedrawPolicy, .duringViewResize)
         let originalFrame = try XCTUnwrap(pin.window?.frame)

@@ -162,7 +162,7 @@ public final class AppSettings {
         }
     }
 
-    /// 同时常驻的贴图数量上限，超过时自动关闭最早的一张
+    /// 同时保留的贴图数量上限。到达上限时由用户选择替换哪一张，或取消本次贴图。
     public var pinLimit: Int {
         get { max(5, min(100, defaults.integer(forKey: prefix + "pinLimit"))) }
         set { set(max(5, min(100, newValue)), key: "pinLimit") }

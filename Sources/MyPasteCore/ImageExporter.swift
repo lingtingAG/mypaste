@@ -111,13 +111,56 @@ public enum ImageExporter {
     }
 }
 
+/// 同一次截图的 PNG 只编码一次：剪贴板按需读取与历史 / 贴图归档共用这一份结果。
+/// 并发请求合并到同一次编码；TIFF 仍按需生成。
+public final class SharedPNGEncoder: @unchecked Sendable {
+    private var pendingImage: CGImage?
+    private let lock = NSLock()
+    private var cached: Data?
+
+    public init(image: CGImage) {
+        pendingImage = image
+    }
+
+    public func pngData() -> Data? {
+        // 编码是同步的，不依赖主队列回调。并发读取共享结果，包括失败，不能再各自重试。
+        lock.lock()
+        defer { lock.unlock() }
+        guard let image = pendingImage else { return cached }
+        PinEncodeCounter.increment("png")
+        cached = ImageExporter.pngData(image)
+        pendingImage = nil
+        return cached
+    }
+}
+
 public enum PasteboardWriter {
-    public static func writeImage(_ image: CGImage, to pasteboard: NSPasteboard = .general) {
+    public static func writeImage(
+        _ image: CGImage,
+        pngData: Data? = nil,
+        encoder: SharedPNGEncoder? = nil,
+        to pasteboard: NSPasteboard = .general
+    ) {
         pasteboard.clearContents()
         let item = NSPasteboardItem()
         // 惰性提供数据：复制时不阻塞主线程编码，读取方按需触发
-        item.setDataProvider(LazyImageDataProvider(image: image), forTypes: [.png, .tiff])
+        item.setDataProvider(
+            LazyImageDataProvider(image: image, pngData: pngData, encoder: encoder),
+            forTypes: [.png, .tiff]
+        )
         pasteboard.writeObjects([item])
+    }
+
+    /// 历史复制：持有原 PNG 字节，原文件随后被删也能提供 PNG；TIFF 按需从这份字节生成。
+    @discardableResult
+    public static func writePNGData(_ png: Data, to pasteboard: NSPasteboard = .general) -> Bool {
+        // 清空剪贴板前先验证图片容器。只检查文件签名无法识别被截断的文件。
+        guard let source = CGImageSourceCreateWithData(png as CFData, nil),
+              CGImageSourceGetType(source) as String? == "public.png",
+              CGImageSourceGetStatus(source) == .statusComplete,
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return false }
+        writeImage(image, pngData: png, to: pasteboard)
+        return true
     }
 
     public static func writeText(_ text: String, to pasteboard: NSPasteboard = .general) {
@@ -128,12 +171,15 @@ public enum PasteboardWriter {
 
 private final class LazyImageDataProvider: NSObject, NSPasteboardItemDataProvider {
     private let image: CGImage
+    private let encoder: SharedPNGEncoder?
     private let cacheLock = NSLock()
     private var png: Data?
     private var tiff: Data?
 
-    init(image: CGImage) {
+    init(image: CGImage, pngData: Data? = nil, encoder: SharedPNGEncoder? = nil) {
         self.image = image
+        self.png = pngData
+        self.encoder = encoder
     }
 
     func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
@@ -142,7 +188,14 @@ private final class LazyImageDataProvider: NSObject, NSPasteboardItemDataProvide
         let data: Data?
         cacheLock.lock()
         if type == .png {
-            if png == nil { png = ImageExporter.pngData(image) }
+            if png == nil, let encoder {
+                cacheLock.unlock()
+                let encoded = encoder.pngData()
+                cacheLock.lock()
+                if png == nil { png = encoded }
+            } else if png == nil {
+                png = ImageExporter.pngData(image)
+            }
             data = png
         } else if type == .tiff {
             if tiff == nil { tiff = ImageExporter.tiffData(image) }

@@ -1364,6 +1364,7 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         switch command {
         case let .tool(tool): return tool.title
         case .copy: return "复制"
+        case .copyOnly: return "仅复制（不留历史）"
         case .save: return "保存"
         case .pin: return "贴图"
         case .copyColor: return "复制颜色"

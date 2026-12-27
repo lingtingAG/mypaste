@@ -21,6 +21,12 @@ public final class PinBoard {
     var persistDebounce: TimeInterval = 0.25
     /// 测试用：adopt 写出前的延迟。
     static var testingAdoptDelay: TimeInterval = 0
+    /// 到达上限时询问替换哪张。返回要关闭的贴图；`nil` 表示取消本次贴图。
+    /// 测试可注入选择结果；未注入时弹出选择框。
+    var onPinLimitReached: (([PinWindowController]) -> PinWindowController?)?
+    /// 测试用：清单实际写盘次数（内容未变的重复保存不计入）。
+    private(set) var persistWriteCount = 0
+    private var lastPersistedRecords: [PersistedPin]?
 
     public init(store: PinStore = .shared) {
         self.store = store
@@ -49,7 +55,11 @@ public final class PinBoard {
         originalFileURL: URL? = nil,
         pngData: Data? = nil,
         waitsForHostPNG: Bool = false
-    ) -> PinWindowController {
+    ) -> PinWindowController? {
+        if pins.count >= AppSettings.shared.pinLimit {
+            guard let victim = choosePinToReplace(), pins.contains(where: { $0 === victim }) else { return nil }
+            victim.closePin()
+        }
         let frame = placedFrame(
             preferredSize: preferredSize,
             rect: rect,
@@ -126,8 +136,13 @@ public final class PinBoard {
         }
     }
 
-    public func persist() {
-        persistNow()
+    var hasUnsavedPins: Bool {
+        pins.contains { $0.plannedFileURL != nil && $0.ownedFileURL == nil }
+    }
+
+    @discardableResult
+    public func persist() -> Bool {
+        persistNow(verifyManifest: true)
     }
 
     func schedulePersist() {
@@ -211,7 +226,8 @@ public final class PinBoard {
                 frame: frame,
                 originalText: record.originalText,
                 persistenceID: record.id,
-                initialDisplaySize: Self.baselineSize(for: record, frame: frame)
+                initialDisplaySize: Self.baselineSize(for: record, frame: frame),
+                prepareDisplay: !record.isHidden
             )
             configure(controller, restore: record, plan: nil)
         }
@@ -248,7 +264,6 @@ public final class PinBoard {
         controller.onGeometryChanged = { [weak self] _ in
             self?.schedulePersist()
         }
-        evictIfNeeded()
         pins.append(controller)
         if restore?.isHidden == true {
             controller.orderOut()
@@ -267,17 +282,35 @@ public final class PinBoard {
         persistNow()
     }
 
-    private func evictIfNeeded() {
-        let limit = AppSettings.shared.pinLimit
-        if pins.count >= limit, let oldest = pins.first {
-            oldest.closePin()
-            AppNotice.show(
-                title: "贴图数量已达上限",
-                detail: "已自动关闭最早的一张贴图（上限 \(limit) 张）。",
-                duration: 2.5,
-                dedupe: false
-            )
+    /// 超限时选出要替换的贴图。取消则返回 nil，调用方不得新建贴图、不得改清单。
+    private func choosePinToReplace() -> PinWindowController? {
+        if let onPinLimitReached {
+            return onPinLimitReached(pins)
         }
+        // 模态循环期间列表可能变化，选项必须绑定弹窗打开时的贴图。
+        let candidates = pins
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "贴图数量已达上限"
+        alert.informativeText = "替换将删除所选贴图及其原图，无法撤销。隐藏的贴图也计入上限。"
+        let popup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 280, height: 26), pullsDown: false)
+        for (index, pin) in candidates.enumerated() {
+            let hidden = pin.window?.isVisible != true
+            let size = "\(pin.originalPixelCount > 0 ? "\(pin.contentView.backing.originalPixelWidth) × \(pin.contentView.backing.originalPixelHeight)" : "")"
+            let title = hidden
+                ? "贴图 \(index + 1)（隐藏） \(size)"
+                : "贴图 \(index + 1) \(size)"
+            popup.addItem(withTitle: title)
+        }
+        alert.accessoryView = popup
+        alert.addButton(withTitle: "替换")
+        alert.addButton(withTitle: "取消")
+        alert.window.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
+        NSApp.activate()
+        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+        let index = popup.indexOfSelectedItem
+        guard candidates.indices.contains(index) else { return nil }
+        return candidates[index]
     }
 
     /// 贴图文件的落盘计划：名字先定，内容随后写
@@ -330,6 +363,7 @@ public final class PinBoard {
         let store = self.store
         let pinID = pin.persistenceID
         let adoptDelay = Self.testingAdoptDelay
+        ConfirmedWriteTracker.shared.begin()
         DispatchQueue.global(qos: .utility).async { [weak pin, weak self] in
             if adoptDelay > 0 {
                 Thread.sleep(forTimeInterval: adoptDelay)
@@ -342,6 +376,7 @@ public final class PinBoard {
                     sourceURL: plan.sourceURL
                 )
                 DispatchQueue.main.async {
+                    defer { ConfirmedWriteTracker.shared.end() }
                     guard let self else {
                         _ = store.deleteFile(at: url)
                         return
@@ -357,6 +392,7 @@ public final class PinBoard {
             } catch {
                 NSLog("MyPaste pin adopt failed: %@", error.localizedDescription)
                 DispatchQueue.main.async {
+                    ConfirmedWriteTracker.shared.end(failed: true)
                     AppNotice.show(
                         title: "贴图文件保存失败",
                         detail: "当前窗口仍可使用，但退出后可能无法恢复。",
@@ -430,7 +466,7 @@ public final class PinBoard {
 
     /// 写回清单。返回是否真的写成功：文案要据此说明记录是否已从清单移除。
     @discardableResult
-    private func persistNow() -> Bool {
+    private func persistNow(verifyManifest: Bool = false) -> Bool {
         persistWork?.cancel()
         persistWork = nil
         guard !isPersistingSuppressed else { return false }
@@ -442,9 +478,22 @@ public final class PinBoard {
         for leftover in undeletedRecords + unrestoredRecords where seenIDs.insert(leftover.id).inserted {
             records.append(leftover)
         }
+        if records == lastPersistedRecords {
+            // 高频回填可直接去重；显式保存（尤其退出）必须确认磁盘清单仍可用。
+            guard verifyManifest else { return true }
+            switch store.loadManifest() {
+            case .success: return true
+            case .missing: break
+            case .corrupted, .partial:
+                notifyPersistFailure()
+                return false
+            }
+        }
         do {
             // saveRecords 内部在同一串行队列中重新校验清单完整性，无需先单独读盘一次
             try store.saveRecords(records)
+            lastPersistedRecords = records
+            persistWriteCount += 1
             return true
         } catch {
             notifyPersistFailure()

@@ -74,6 +74,7 @@ extension SelectionCanvasView {
     enum EditorCommand: Hashable {
         case tool(Tool)
         case copy
+        case copyOnly
         case save
         case pin
         case copyColor
@@ -106,6 +107,7 @@ extension SelectionCanvasView {
         (.tool(.number), "n", [.command]),
         (.tool(.eraser), "k", [.command]),
         (.copy, "c", [.command]),
+        (.copyOnly, "y", [.command]),
         (.save, "s", [.command]),
         (.pin, "p", [.command]),
         (.copyColor, "l", [.command]),
@@ -136,6 +138,8 @@ extension SelectionCanvasView {
             selectTool(tool)
         case .copy:
             requestCopy()
+        case .copyOnly:
+            requestCopyOnly()
         case .save:
             requestSave()
         case .pin:
