@@ -58,25 +58,18 @@ final class ToolbarButton: NSButton {
         super.init(frame: NSRect(x: 0, y: 0, width: spec.width, height: spec.height))
         isBordered = false
         bezelStyle = .regularSquare
-        imagePosition = labelText == nil ? .imageOnly : .imageLeft
-        imageScaling = .scaleProportionallyDown
+        imagePosition = .imageOnly
         setButtonType(.momentaryChange)
         refusesFirstResponder = true
         self.toolTip = tooltip
         setAccessibilityLabel(accessibilityLabel)
         let image = Self.symbol(names: symbolNames, pointSize: spec.pointSize, weight: .medium)
         self.image = image
-        if let labelText {
-            font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
-            attributedTitle = NSAttributedString(
-                string: " \(labelText)",
-                attributes: [.font: font!, .foregroundColor: NSColor.white]
-            )
-        } else {
-            // 显式清空标题：图像缺失时 AppKit 会改画按钮标题（系统本地化名称），
-            // 工具栏上会冒出「格式」这类与功能无关的字样
-            title = ""
-        }
+        font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
+        // 所有图标与文字都由 draw(_:) 自绘，button.title 恒为空：
+        // 不让 NSButtonCell 参与绘制（否则图像渲染异常时 AppKit 会退化成画系统标题「格式」，
+        // 无边框 imageLeft 也会把图标钉在左边缘、标题框拉到最右撑出大间距）。
+        title = ""
         wantsLayer = true
         layer?.cornerRadius = spec.cornerRadius
         translatesAutoresizingMaskIntoConstraints = false
@@ -129,9 +122,70 @@ final class ToolbarButton: NSButton {
         addCursorRect(bounds, cursor: .arrow)
     }
 
+    private var iconForeground = NSColor.white
+    private var tintedIcon: NSImage?
+
+    private var iconSlotSide: CGFloat { labelText == nil ? 18 : 16 }
+
+    /// 图标与文字的自绘几何：居中成组、固定 5pt 间距；绘制与测试断言共用这一个来源。
+    func contentLayout(in rect: NSRect) -> (icon: NSRect, label: NSRect?) {
+        let side = iconSlotSide
+        guard let labelText, !labelText.isEmpty else {
+            return (NSRect(x: (rect.width - side) / 2, y: (rect.height - side) / 2, width: side, height: side), nil)
+        }
+        let font = self.font ?? NSFont.systemFont(ofSize: 11.5, weight: .semibold)
+        let textSize = (labelText as NSString).size(withAttributes: [.font: font])
+        let gap: CGFloat = 5
+        let groupWidth = side + gap + textSize.width
+        let startX = (rect.width - groupWidth) / 2
+        let iconRect = NSRect(x: startX, y: (rect.height - side) / 2, width: side, height: side)
+        let labelRect = NSRect(x: startX + side + gap, y: (rect.height - textSize.height) / 2, width: textSize.width, height: textSize.height)
+        return (iconRect, labelRect)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        // 不调用 super.draw：底色/圆角/描边由 CALayer 绘制，图标与文字在此自绘。
+        let layout = contentLayout(in: bounds)
+        tintedIcon?.draw(in: layout.icon)
+        if let labelText, let labelRect = layout.label {
+            (labelText as NSString).draw(at: labelRect.origin, withAttributes: [
+                .font: font ?? NSFont.systemFont(ofSize: 11.5, weight: .semibold),
+                .foregroundColor: iconForeground,
+            ])
+        }
+    }
+
+    /// 用 CGContext 将矢量符号一次栅格化为高清定尺寸位图并按 sourceAtop 染色，避免 NSButtonCell 回退画标题。
+    private static func tintedImage(_ image: NSImage?, side: CGFloat, color: NSColor) -> NSImage? {
+        guard let image, side > 0, let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        let px = max(32, Int((side * 4).rounded()))
+        guard let ctx = BitmapContext.make(width: px, height: px, colorSpace: space) else { return nil }
+        let nsctx = NSGraphicsContext(cgContext: ctx, flipped: false)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = nsctx
+        let natural = image.size
+        let inset = CGFloat(px) * 0.05
+        let box = CGRect(x: inset, y: inset, width: CGFloat(px) - inset * 2, height: CGFloat(px) - inset * 2)
+        let ratio = min(box.width / max(1, natural.width), box.height / max(1, natural.height))
+        let drawRect = CGRect(
+            x: box.midX - natural.width * ratio / 2,
+            y: box.midY - natural.height * ratio / 2,
+            width: natural.width * ratio,
+            height: natural.height * ratio
+        )
+        // 用不带 from 的重载：显式传 NSRect.zero 会让带配置尺寸的符号图像解析出错误源矩形
+        image.draw(in: drawRect)
+        NSGraphicsContext.restoreGraphicsState()
+
+        ctx.setBlendMode(.sourceAtop)
+        ctx.setFillColor(color.cgColor)
+        ctx.fill(CGRect(x: 0, y: 0, width: px, height: px))
+        guard let output = ctx.makeImage() else { return nil }
+        return NSImage(cgImage: output, size: NSSize(width: side, height: side))
+    }
+
     /// 底色（强调 / 选中 / 悬停 / 默认）走 `layer.backgroundColor`，并用 `CATransaction` 做过渡。
     func updateBackground() {
-        guard let layer else { return }
         let target: CGColor
         let fg: NSColor
         if isAccent {
@@ -151,14 +205,13 @@ final class ToolbarButton: NSButton {
             target = NSColor.clear.cgColor
             fg = NSColor.white.withAlphaComponent(0.92)
         }
-        updateHintStroke(on: layer)
-        contentTintColor = fg
-        if let labelText {
-            attributedTitle = NSAttributedString(
-                string: " \(labelText)",
-                attributes: [.font: NSFont.systemFont(ofSize: 11.5, weight: .semibold), .foregroundColor: fg]
-            )
+        if iconForeground != fg || tintedIcon == nil {
+            iconForeground = fg
+            tintedIcon = Self.tintedImage(image, side: iconSlotSide, color: fg)
+            needsDisplay = true
         }
+        guard let layer else { return }
+        updateHintStroke(on: layer)
         guard let current = layer.backgroundColor else {
             // 首次赋值没有起点色，直接落值（否则会从黑色淡入）
             layer.backgroundColor = target
@@ -812,7 +865,7 @@ public final class EditorToolbarView: NSView {
     private func makeToolButton(_ tool: Tool) -> ToolbarButton {
         let button = ToolbarButton(
             symbolNames: Self.symbolNames(for: tool),
-            tooltip: "\(tool.title)\(Self.toolShortcutHint(for: tool))",
+            tooltip: "\(Self.tooltipTitle(for: tool))\(Self.toolShortcutHint(for: tool))",
             accessibilityLabel: tool.title,
             theme: appliedTheme
         )
@@ -1026,7 +1079,8 @@ public final class EditorToolbarView: NSView {
         case .marker: return ["highlighter"]
         case .text: return ["textformat", "character", "textformat.alt"]
         case .mosaic: return ["square.grid.3x3.fill", "square.grid.3x3"]
-        case .blur: return ["camera.filters", "drop.halffull", "drop.fill"]
+        // 高斯模糊用水滴半填图标，避免原镜头滤镜圆环在小尺寸下与马赛克九宫格混淆
+        case .blur: return ["drop.halffull", "drop.fill", "camera.filters"]
         case .number: return ["number.circle", "1.circle"]
         case .eraser: return ["eraser", "delete.left"]
         }
@@ -1035,6 +1089,15 @@ public final class EditorToolbarView: NSView {
     /// 工具与动作的组合键提示：直接读 SelectionCanvasView 的命令表，不会与实际响应脱节
     private static func toolShortcutHint(for tool: Tool) -> String {
         shortcutHint(for: .tool(tool))
+    }
+
+    /// 悬停提示直接写明交互方式，避免把「矩形框选的高斯模糊」当成「自由涂抹的马赛克」
+    private static func tooltipTitle(for tool: Tool) -> String {
+        switch tool {
+        case .mosaic: return "马赛克（自由涂抹）"
+        case .blur: return "高斯模糊（矩形框选）"
+        default: return tool.title
+        }
     }
 
     private static func shortcutHint(for command: SelectionCanvasView.EditorCommand) -> String {

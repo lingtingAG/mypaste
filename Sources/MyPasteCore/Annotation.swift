@@ -242,7 +242,8 @@ public struct Annotation: Identifiable, Equatable, Sendable {
         kind: AnnotationKind,
         color: RGBAColor = .red,
         lineWidth: CGFloat = 4,
-        mosaicMode: MosaicMode = .pixel
+        /// 默认与 AppSettings 一致为彩色涂鸦；非马赛克标注忽略此字段
+        mosaicMode: MosaicMode = .doodle
     ) {
         self.id = id
         self.kind = kind

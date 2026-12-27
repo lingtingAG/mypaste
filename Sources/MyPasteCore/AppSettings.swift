@@ -77,7 +77,7 @@ public final class AppSettings {
             prefix + "jpegQuality": 0.92,
             prefix + "pinLimit": 20,
             prefix + "captureDelaySeconds": 0,
-            Key.mosaicMode: MosaicMode.pixel.rawValue,
+            Key.mosaicMode: MosaicMode.doodle.rawValue,
             Key.mosaicLineWidth: 8.0,
             Key.interfaceTheme: InterfaceTheme.viewfinder.rawValue,
         ])
@@ -149,11 +149,11 @@ public final class AppSettings {
         set { set(Double(TextMetrics.clampedFontSize(newValue)), fullKey: Key.toolFontSize) }
     }
 
-    /// 马赛克默认涂抹模式：设置页可改，工具栏切换时同步写回。
+    /// 马赛克默认涂抹模式：默认彩色涂鸦（拿起就是铅笔式笔刷），设置页可改，工具栏切换时同步写回。
     public var mosaicMode: MosaicMode {
         get {
             guard let raw = defaults.string(forKey: Key.mosaicMode),
-                  let mode = MosaicMode(rawValue: raw) else { return .pixel }
+                  let mode = MosaicMode(rawValue: raw) else { return .doodle }
             return mode
         }
         set { set(newValue.rawValue, fullKey: Key.mosaicMode) }

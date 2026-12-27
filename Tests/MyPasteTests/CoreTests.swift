@@ -458,7 +458,7 @@ final class CoreTests: XCTestCase {
             Annotation(kind: .pen(points: [CGPoint(x: 20, y: 150), CGPoint(x: 40, y: 140), CGPoint(x: 80, y: 180)]), color: .purple),
             Annotation(kind: .marker(points: [CGPoint(x: 30, y: 210), CGPoint(x: 160, y: 210)]), color: .yellow),
             Annotation(kind: .text(origin: CGPoint(x: 20, y: 240), string: "Hello 截图", fontSize: 20, wrapWidth: nil), color: .red),
-            Annotation(kind: .mosaic(points: [CGPoint(x: 210, y: 50), CGPoint(x: 290, y: 50)]), color: .red),
+            Annotation(kind: .mosaic(points: [CGPoint(x: 210, y: 50), CGPoint(x: 290, y: 50)]), color: .red, mosaicMode: .pixel),
             Annotation(kind: .blur(CGRect(x: 300, y: 20, width: 100, height: 80)), color: .red),
             Annotation(kind: .number(center: CGPoint(x: 250, y: 160), value: 1), color: .red),
         ]
@@ -490,7 +490,7 @@ final class CoreTests: XCTestCase {
         let image = try XCTUnwrap(context.makeImage())
 
         let annotations = [
-            Annotation(kind: .mosaic(points: [CGPoint(x: 20, y: 30), CGPoint(x: 100, y: 30)]), color: .green, lineWidth: 4),
+            Annotation(kind: .mosaic(points: [CGPoint(x: 20, y: 30), CGPoint(x: 100, y: 30)]), color: .green, lineWidth: 4, mosaicMode: .pixel),
             Annotation(kind: .blur(CGRect(x: 10, y: 110, width: 100, height: 50)), color: .green, lineWidth: 4),
         ]
         let composed = try XCTUnwrap(ImageComposer.compose(
@@ -510,9 +510,13 @@ final class CoreTests: XCTestCase {
     }
 
     func testMosaicSelectionFollowsPaintedCurveInsteadOfControlPolygon() throws {
-        let stroke = Annotation(kind: .mosaic(points: [
-            CGPoint(x: 20, y: 20), CGPoint(x: 180, y: 20), CGPoint(x: 180, y: 180),
-        ]), lineWidth: 4)
+        let stroke = Annotation(
+            kind: .mosaic(points: [
+                CGPoint(x: 20, y: 20), CGPoint(x: 180, y: 20), CGPoint(x: 180, y: 180),
+            ]),
+            lineWidth: 4,
+            mosaicMode: .pixel
+        )
         let context = try XCTUnwrap(BitmapContext.make(width: 200, height: 200, colorSpace: CGColorSpaceCreateDeviceRGB()))
         context.translateBy(x: 0, y: 200)
         context.scaleBy(x: 1, y: -1)
@@ -808,7 +812,7 @@ final class CoreTests: XCTestCase {
             let points = stride(from: 10, through: x, by: 10).map { CGPoint(x: $0, y: 30) }
             let composed = try XCTUnwrap(ImageComposer.compose(
                 baseImage: image, selectionRect: CGRect(x: 0, y: 0, width: 159, height: 60),
-                screenScale: 1, annotations: [Annotation(kind: .mosaic(points: points), lineWidth: 4)]
+                screenScale: 1, annotations: [Annotation(kind: .mosaic(points: points), lineWidth: 4, mosaicMode: .pixel)]
             ))
             return PixelSampler(image: composed)
         }

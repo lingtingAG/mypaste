@@ -228,25 +228,29 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         }
         let theme = settings.interfaceTheme
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        let presentation: StatusMenuPresentation
         if let button = item.button {
             button.image = MenuBarIcon.image(theme: theme)
             button.imagePosition = .imageOnly
             button.setAccessibilityLabel("MyPaste")
             button.toolTip = statusItemTooltip
-            if theme == .crosshair {
-                // 方案 B：原生 NSMenu，系统自动处理点击展开与高亮
-                button.target = nil
-                button.action = nil
-            } else {
-                // 方案 A / C：自绘冷石下拉面板
-                button.target = self
-                button.action = #selector(toggleStatusPopover(_:))
-            }
+            presentation = Self.configureStatusButton(
+                button,
+                theme: theme,
+                popoverTarget: self,
+                popoverAction: #selector(toggleStatusPopover(_:)),
+                rightClickTarget: self,
+                rightClickAction: #selector(statusItemRightClicked(_:))
+            )
+        } else {
+            presentation = theme == .crosshair ? .nativeMenu : .customPopover
         }
-        if theme == .crosshair {
+        if presentation == .nativeMenu {
             let menu = NSMenu()
             menu.delegate = self
             item.menu = menu
+        } else {
+            item.menu = nil
         }
         statusItem = item
         appliedStatusMenuTheme = theme
@@ -277,6 +281,45 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         statusPopover?.close()
         statusPopover = nil
         statusItem?.menu?.cancelTracking()
+    }
+
+    enum StatusMenuPresentation: Equatable {
+        case nativeMenu
+        case customPopover
+    }
+
+    /// 按主题配置状态栏按钮的菜单交互：方案 B 走原生 NSMenu（清空自定义 target/action、不挂右键手势），
+    /// 方案 A/C 走自绘 Popover（左键 action + 右键手势）。幂等清理旧的右键手势；不触碰 NSStatusItem 或 AppIcon。
+    @discardableResult
+    static func configureStatusButton(
+        _ button: NSButton,
+        theme: InterfaceTheme,
+        popoverTarget: AnyObject,
+        popoverAction: Selector,
+        rightClickTarget: AnyObject,
+        rightClickAction: Selector
+    ) -> StatusMenuPresentation {
+        for recognizer in button.gestureRecognizers {
+            if let click = recognizer as? NSClickGestureRecognizer, click.buttonMask == 0x2 {
+                button.removeGestureRecognizer(click)
+            }
+        }
+        if theme == .crosshair {
+            button.target = nil
+            button.action = nil
+            return .nativeMenu
+        }
+        button.target = popoverTarget
+        button.action = popoverAction
+        let rightClick = NSClickGestureRecognizer(target: rightClickTarget, action: rightClickAction)
+        rightClick.buttonMask = 0x2
+        button.addGestureRecognizer(rightClick)
+        return .customPopover
+    }
+
+    @objc private func statusItemRightClicked(_ gesture: NSClickGestureRecognizer) {
+        guard let button = gesture.view as? NSStatusBarButton else { return }
+        toggleStatusPopover(button)
     }
 
     @objc private func toggleStatusPopover(_ sender: NSStatusBarButton) {

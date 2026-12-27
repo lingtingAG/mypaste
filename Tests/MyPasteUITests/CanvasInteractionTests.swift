@@ -934,7 +934,7 @@ final class CanvasInteractionTests: XCTestCase {
         window.contentView = canvas
 
         // 马赛克不要铺满选区：点空白处移动选区，点标注则移动标注本身
-        let mosaic = Annotation(kind: .mosaic(points: [CGPoint(x: 20, y: 40), CGPoint(x: 60, y: 40)]), color: .red, lineWidth: 4)
+        let mosaic = Annotation(kind: .mosaic(points: [CGPoint(x: 20, y: 40), CGPoint(x: 60, y: 40)]), color: .red, lineWidth: 4, mosaicMode: .pixel)
         let redSelection = CGRect(x: 100, y: 100, width: 200, height: 200)
         canvas.configureForSnapshot(
             selection: redSelection,
@@ -969,7 +969,7 @@ final class CanvasInteractionTests: XCTestCase {
         let image = try XCTUnwrap(context.makeImage())
         let screen = CapturedScreen(screen: captured.screen, image: image, scale: 1)
         let view = SelectionCanvasView(captured: screen, mode: .edit)
-        let stroke = Annotation(kind: .mosaic(points: [CGPoint(x: 49, y: 30)]), lineWidth: 4)
+        let stroke = Annotation(kind: .mosaic(points: [CGPoint(x: 49, y: 30)]), lineWidth: 4, mosaicMode: .pixel)
         // 同一原点缩窄选区：末块只剩 1px 红色，预览不能继续采到选区外的蓝色。
         for width: CGFloat in [80, 51] {
             let selection = CGRect(x: 50, y: 10, width: width, height: 60)

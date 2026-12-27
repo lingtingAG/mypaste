@@ -81,14 +81,22 @@ final class ThemeAndUsageTests: XCTestCase {
         defer { AppSettings.shared.interfaceTheme = originalTheme }
 
         AppSettings.shared.interfaceTheme = .crosshair
-        let button = ToolbarButton(symbolNames: ["square"], tooltip: "测试", accessibilityLabel: "测试")
+        let button = ToolbarButton(symbolNames: ["square.fill"], tooltip: "测试", accessibilityLabel: "测试", theme: .crosshair)
         button.appearance = NSAppearance(named: .darkAqua)
+        button.frame = NSRect(x: 0, y: 0, width: 28, height: 28)
         button.isSelectedState = true
         let bg = try XCTUnwrap(button.layer?.backgroundColor).flatMap { NSColor(cgColor: $0)?.usingColorSpace(.sRGB) }
         let expected = try XCTUnwrap(UITheme.selectedFill.usingColorSpace(.sRGB))
         XCTAssertEqual(bg?.alphaComponent ?? -1, expected.alphaComponent, accuracy: 0.01)
         XCTAssertEqual(bg?.redComponent ?? -1, expected.redComponent, accuracy: 0.01)
-        XCTAssertEqual(button.contentTintColor, UITheme.brandAccent)
+        // 图标由 draw(_:) 自绘：中心实心图标墨水颜色应为方案 B 品牌青（不依赖已废弃的 cell contentTintColor）
+        let rep = try XCTUnwrap(button.bitmapImageRepForCachingDisplay(in: button.bounds))
+        button.cacheDisplay(in: button.bounds, to: rep)
+        let ink = try XCTUnwrap(rep.colorAt(x: rep.pixelsWide / 2, y: rep.pixelsHigh / 2)?.usingColorSpace(.sRGB))
+        let accent = try XCTUnwrap(UITheme.brandAccent.usingColorSpace(.sRGB))
+        XCTAssertEqual(ink.redComponent, accent.redComponent, accuracy: 0.05)
+        XCTAssertEqual(ink.greenComponent, accent.greenComponent, accuracy: 0.05)
+        XCTAssertEqual(ink.blueComponent, accent.blueComponent, accuracy: 0.05)
 
         AppSettings.shared.interfaceTheme = .viewfinder
         button.theme = .viewfinder
@@ -98,6 +106,163 @@ final class ThemeAndUsageTests: XCTestCase {
         let brand = try XCTUnwrap(UITheme.brandAccent.usingColorSpace(.sRGB))
         XCTAssertEqual(teal?.redComponent ?? -1, brand.redComponent, accuracy: 0.01)
         XCTAssertEqual(teal?.greenComponent ?? -1, brand.greenComponent, accuracy: 0.01)
+    }
+
+    func testToolbarRowOneButtonsHaveImagesAndNoOverlap() throws {
+        let originalTheme = AppSettings.shared.interfaceTheme
+        defer { AppSettings.shared.interfaceTheme = originalTheme }
+        for theme in InterfaceTheme.allCases {
+            AppSettings.shared.interfaceTheme = theme
+            let toolbar = EditorToolbarView()
+            for tool in [Tool.move, .blur, .text, .mosaic] {
+                toolbar.update(
+                    tool: tool, color: .red, lineWidth: 4, fontSize: 20,
+                    showsTextOptions: false, isTextEditing: false, canUndo: true, canRedo: true,
+                    highlightsTextTool: true, showsMosaicOptions: tool == .mosaic
+                )
+                toolbar.frame = NSRect(origin: .zero, size: toolbar.intrinsicContentSize)
+                toolbar.layoutSubtreeIfNeeded()
+                // 第一行可见的图标按钮：图像都必须非空、标题恒为空（杜绝退化成「格式」字样）、互不重叠
+                let rowOneButtons = toolbar.descendants(of: ToolbarButton.self).filter {
+                    !$0.isHidden && $0.convert($0.bounds, to: toolbar).midY < toolbar.bounds.height - 34
+                }
+                for button in rowOneButtons {
+                    XCTAssertNotNil(button.image, "\(theme) \(tool.title) 下存在无图标按钮：\(button.accessibilityLabel() ?? "")")
+                    XCTAssertTrue(button.title.isEmpty, "图标按钮不得保留可绘制的 title")
+                }
+                for i in 0..<rowOneButtons.count {
+                    for j in (i + 1)..<rowOneButtons.count {
+                        let r1 = rowOneButtons[i].convert(rowOneButtons[i].bounds, to: toolbar)
+                        let r2 = rowOneButtons[j].convert(rowOneButtons[j].bounds, to: toolbar)
+                        XCTAssertFalse(r1.intersects(r2), "第一行按钮重叠：\(r1) 与 \(r2)")
+                    }
+                }
+            }
+        }
+    }
+
+    func testCopyCapsuleButtonKeepsIconAndLabelCompact() throws {
+        for theme in InterfaceTheme.allCases {
+            let button = ToolbarButton(
+                symbolNames: ["doc.on.doc"], tooltip: "复制", accessibilityLabel: "复制",
+                theme: theme, labelText: "复制"
+            )
+            button.isAccent = true
+            button.updateBackground()
+            button.frame = NSRect(x: 0, y: 0, width: 62, height: 28)
+            button.layoutSubtreeIfNeeded()
+            XCTAssertTrue(button.title.isEmpty, "文字自绘，button.title 必须为空")
+            let layout = button.contentLayout(in: button.bounds)
+            let label = try XCTUnwrap(layout.label)
+            XCTAssertEqual(label.minX - layout.icon.maxX, 5, accuracy: 0.01, "图标与文字间距固定为 5pt")
+            let groupLeft = layout.icon.minX
+            let groupRight = label.maxX
+            XCTAssertEqual(groupLeft, button.bounds.width - groupRight, accuracy: 0.5, "图标+文字整体必须在胶囊内居中")
+            XCTAssertGreaterThan(groupLeft, 8, "图标与胶囊左边缘保留留白")
+        }
+    }
+
+
+    func testAllToolIconsRenderCenteredInkInSlot() throws {
+        let originalTheme = AppSettings.shared.interfaceTheme
+        defer { AppSettings.shared.interfaceTheme = originalTheme }
+
+        for theme in InterfaceTheme.allCases {
+            AppSettings.shared.interfaceTheme = theme
+            let toolbar = EditorToolbarView()
+            toolbar.frame = NSRect(origin: .zero, size: toolbar.intrinsicContentSize)
+            toolbar.layoutSubtreeIfNeeded()
+            let toolButtons = toolbar.descendants(of: ToolbarButton.self)
+                .filter { (100..<111).contains($0.tag) }
+                .sorted { $0.tag < $1.tag }
+            XCTAssertEqual(toolButtons.count, 11)
+
+            for button in toolButtons {
+                button.isSelectedState = false // 全部按未选中白图标渲染，背景透明，方便统计图标墨水像素
+                button.layoutSubtreeIfNeeded()
+                let rep = try XCTUnwrap(button.bitmapImageRepForCachingDisplay(in: button.bounds))
+                button.cacheDisplay(in: button.bounds, to: rep)
+                let sx = CGFloat(rep.pixelsWide) / button.bounds.width
+                let sy = CGFloat(rep.pixelsHigh) / button.bounds.height
+
+                var count = 0
+                var sumX: CGFloat = 0
+                var sumY: CGFloat = 0
+                var minX = CGFloat.greatestFiniteMagnitude
+                var maxX = -CGFloat.greatestFiniteMagnitude
+                var minY = CGFloat.greatestFiniteMagnitude
+                var maxY = -CGFloat.greatestFiniteMagnitude
+                for y in 0..<rep.pixelsHigh {
+                    for x in 0..<rep.pixelsWide {
+                        guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                              c.alphaComponent > 0.3, c.redComponent > 0.5 else { continue }
+                        let px = (CGFloat(x) + 0.5) / sx
+                        let py = (CGFloat(y) + 0.5) / sy
+                        count += 1
+                        sumX += px
+                        sumY += py
+                        minX = min(minX, px); maxX = max(maxX, px)
+                        minY = min(minY, py); maxY = max(maxY, py)
+                    }
+                }
+                let label = button.accessibilityLabel() ?? "\(button.tag)"
+                XCTAssertGreaterThan(count, Int(12 * sx * sy), "\(theme) \(label) 图标墨水像素过少（疑似没画出来）")
+                XCTAssertGreaterThan(maxX - minX, 6, "\(label) 图标宽度过小（疑似缩成点）")
+                XCTAssertGreaterThan(maxY - minY, 6, "\(label) 图标高度过小（疑似缩成点）")
+                if count > 0 {
+                    let meanX = sumX / CGFloat(count)
+                    let meanY = sumY / CGFloat(count)
+                    XCTAssertEqual(meanX, button.bounds.midX, accuracy: 2.5, "\(label) 图标水平质心应居中")
+                    XCTAssertEqual(meanY, button.bounds.midY, accuracy: 2.5, "\(label) 图标垂直质心应居中（y 对称比较）")
+                }
+            }
+        }
+    }
+
+    func testStatusButtonConfigurationBranchesByThemeAndCleansUpOnSwitch() {
+        let popoverTarget = NSObject()
+        let rightTarget = NSObject()
+        let button = NSButton(frame: NSRect(x: 0, y: 0, width: 24, height: 24))
+        let leftAction = NSSelectorFromString("onLeft:")
+        let rightAction = NSSelectorFromString("onRight:")
+
+        func rightGestures() -> [NSClickGestureRecognizer] {
+            button.gestureRecognizers.compactMap { $0 as? NSClickGestureRecognizer }.filter { $0.buttonMask == 0x2 }
+        }
+
+        for theme in [InterfaceTheme.viewfinder, .viewfinder, .stack] {
+            let mode = AppDelegate.configureStatusButton(
+                button, theme: theme,
+                popoverTarget: popoverTarget, popoverAction: leftAction,
+                rightClickTarget: rightTarget, rightClickAction: rightAction
+            )
+            XCTAssertEqual(mode, .customPopover)
+            XCTAssertTrue(button.target as AnyObject? === popoverTarget)
+            XCTAssertEqual(button.action, leftAction)
+            XCTAssertEqual(rightGestures().count, 1, "重复配置不得叠加右键手势")
+            XCTAssertTrue(rightGestures().first?.target as AnyObject? === rightTarget)
+        }
+
+        // 切到方案 B：清空左键 action 与右键手势，改走原生菜单（无残留手势劫持右键）
+        let crossMode = AppDelegate.configureStatusButton(
+            button, theme: .crosshair,
+            popoverTarget: popoverTarget, popoverAction: leftAction,
+            rightClickTarget: rightTarget, rightClickAction: rightAction
+        )
+        XCTAssertEqual(crossMode, .nativeMenu)
+        XCTAssertNil(button.target)
+        XCTAssertNil(button.action)
+        XCTAssertTrue(rightGestures().isEmpty)
+
+        // 再切回方案 C：自定义左右键恢复
+        let backMode = AppDelegate.configureStatusButton(
+            button, theme: .stack,
+            popoverTarget: popoverTarget, popoverAction: leftAction,
+            rightClickTarget: rightTarget, rightClickAction: rightAction
+        )
+        XCTAssertEqual(backMode, .customPopover)
+        XCTAssertTrue(button.target as AnyObject? === popoverTarget)
+        XCTAssertEqual(rightGestures().count, 1)
     }
 
     // MARK: - 自绘菜单栏下拉面板
@@ -238,16 +403,16 @@ final class ThemeAndUsageTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let first = AppSettings(defaults: defaults)
-        XCTAssertEqual(first.mosaicMode, .pixel)
+        XCTAssertEqual(first.mosaicMode, .doodle)
         XCTAssertEqual(first.mosaicLineWidth, 8)
         XCTAssertEqual(first.interfaceTheme, .viewfinder)
 
-        first.mosaicMode = .doodle
+        first.mosaicMode = .pixel
         first.mosaicLineWidth = 12
         first.interfaceTheme = .stack
 
         let second = AppSettings(defaults: defaults)
-        XCTAssertEqual(second.mosaicMode, .doodle)
+        XCTAssertEqual(second.mosaicMode, .pixel)
         XCTAssertEqual(second.mosaicLineWidth, 12)
         XCTAssertEqual(second.interfaceTheme, .stack)
     }
@@ -327,6 +492,102 @@ final class ThemeAndUsageTests: XCTestCase {
         XCTAssertEqual(canvas.annotations.count, 2)
         XCTAssertEqual(canvas.annotations[0].mosaicMode, .doodle, "后切像素模式不得回改已提交涂鸦")
         XCTAssertEqual(canvas.annotations[1].mosaicMode, .pixel)
+    }
+
+    func testToolbarMosaicButtonPaintsPencilPathNotBoundingBox() throws {
+        let settings = AppSettings.shared
+        let originalMode = settings.mosaicMode
+        let originalWidth = settings.mosaicLineWidth
+        let originalColor = settings.toolColor
+        let originalLastTool = settings.lastTool
+        defer {
+            settings.mosaicMode = originalMode
+            settings.mosaicLineWidth = originalWidth
+            settings.toolColor = originalColor
+            settings.lastTool = originalLastTool
+        }
+
+        settings.mosaicMode = .doodle
+        settings.mosaicLineWidth = 5 // 20pt 笔刷（半径 10pt）
+        settings.toolColor = .red
+
+        let space = CGColorSpace(name: CGColorSpace.sRGB)!
+        let context = try XCTUnwrap(BitmapContext.make(width: 800, height: 600, colorSpace: space))
+        context.setFillColor(NSColor.white.cgColor)
+        context.fill(CGRect(x: 0, y: 0, width: 800, height: 600))
+        let image = try XCTUnwrap(context.makeImage())
+        let screen = CapturedScreen(screen: NSScreen.main ?? NSScreen.screens[0], image: image, scale: 1)
+
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let canvas = SelectionCanvasView(captured: screen, mode: .edit)
+        canvas.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+        window.contentView = canvas
+        defer { window.close() }
+
+        // 先拖出截图选区，然后点击工具栏上真实的「马赛克」按钮
+        send(canvas, window: window, type: .leftMouseDown, at: CGPoint(x: 80, y: 80))
+        send(canvas, window: window, type: .leftMouseDragged, at: CGPoint(x: 700, y: 520))
+        send(canvas, window: window, type: .leftMouseUp, at: CGPoint(x: 700, y: 520))
+        canvas.showToolbar()
+        canvas.toolbar?.layoutSubtreeIfNeeded()
+        let bar = try XCTUnwrap(canvas.toolbar)
+        let mosaicButton = try XCTUnwrap(
+            bar.descendants(of: ToolbarButton.self).first { $0.accessibilityLabel() == "马赛克" },
+            "工具栏必须存在马赛克按钮"
+        )
+        XCTAssertTrue(mosaicButton.toolTip?.contains("自由涂抹") == true, "马赛克悬停提示应写明自由涂抹")
+        mosaicButton.performClick(nil)
+        XCTAssertEqual(canvas.tool, .mosaic, "点击马赛克按钮后必须切换到马赛克工具")
+
+        // 画一条方波折线：在包围盒内留出 x∈(210,240), y∈(190,310) 的空腔
+        let waypoints: [CGPoint] = [
+            CGPoint(x: 150, y: 180), CGPoint(x: 200, y: 180), CGPoint(x: 200, y: 320),
+            CGPoint(x: 250, y: 320), CGPoint(x: 250, y: 180), CGPoint(x: 320, y: 180),
+        ]
+        send(canvas, window: window, type: .leftMouseDown, at: waypoints[0])
+        var prev = waypoints[0]
+        for next in waypoints.dropFirst() {
+            let mid = CGPoint(x: (prev.x + next.x) / 2, y: (prev.y + next.y) / 2)
+            send(canvas, window: window, type: .leftMouseDragged, at: mid)
+            send(canvas, window: window, type: .leftMouseDragged, at: next)
+            prev = next
+        }
+        send(canvas, window: window, type: .leftMouseUp, at: waypoints.last!)
+
+        XCTAssertEqual(canvas.tool, .mosaic, "涂完一笔后应停留在马赛克工具，继续涂下一笔")
+        XCTAssertEqual(canvas.annotations.count, 1)
+        let stroke = try XCTUnwrap(canvas.annotations.first)
+        guard case let .mosaic(points) = stroke.kind else {
+            return XCTFail("马赛克工具产生的标注必须是 .mosaic(points:) 路径，不能是矩形")
+        }
+        XCTAssertGreaterThan(points.count, 8, "必须保留完整鼠标轨迹点，而不是起点和终点两个角点")
+        XCTAssertEqual(stroke.mosaicMode, .doodle)
+        XCTAssertEqual(stroke.color, .red)
+        XCTAssertEqual(stroke.lineWidth, 5, accuracy: 0.01)
+
+        // 直接验证涂抹裁剪路径：笔画段中心被覆盖，包围盒内的空腔中心不被覆盖（排除矩形填充）
+        let path = try XCTUnwrap(Annotation.mosaicPath(points, width: Annotation.mosaicBrushWidth(lineWidth: stroke.lineWidth)))
+        let verticalSegmentY = (points.map(\.y).min()! + points.map(\.y).max()!) / 2
+        // 用原始 path 局部坐标找一条竖段：在相邻同 x 点之间取中点
+        var verticalMid: CGPoint?
+        for index in 0..<(points.count - 1) where abs(points[index].x - points[index + 1].x) < 0.5 && abs(points[index].y - points[index + 1].y) > 50 {
+            verticalMid = CGPoint(x: points[index].x, y: (points[index].y + points[index + 1].y) / 2)
+            break
+        }
+        let onStroke = try XCTUnwrap(verticalMid, "轨迹中应包含竖直笔画段")
+        XCTAssertTrue(path.contains(onStroke), "笔刷中心应在涂抹路径内")
+        // 空腔中心：取第一条与第二条竖段中点的水平中点
+        var verticalXs: [CGFloat] = []
+        for index in 0..<(points.count - 1) where abs(points[index].x - points[index + 1].x) < 0.5 && abs(points[index].y - points[index + 1].y) > 50 {
+            verticalXs.append(points[index].x)
+        }
+        let uniqueXs = Array(Set(verticalXs.map { round($0) })).sorted()
+        XCTAssertGreaterThanOrEqual(uniqueXs.count, 2, "方波应至少产生两条相距 50pt 的竖直笔画")
+        let hollowCenter = CGPoint(x: (uniqueXs[0] + uniqueXs[1]) / 2, y: verticalSegmentY)
+        let strokeBox = path.boundingBox
+        XCTAssertTrue(strokeBox.contains(hollowCenter), "空腔中心位于笔迹外接矩形内部")
+        XCTAssertFalse(path.contains(hollowCenter), "笔迹外接矩形内的空腔不得被涂成马赛克（只允许铅笔式沿轨迹涂）")
     }
 
     private func send(_ canvas: SelectionCanvasView, window: NSWindow, type: NSEvent.EventType, at point: CGPoint) {

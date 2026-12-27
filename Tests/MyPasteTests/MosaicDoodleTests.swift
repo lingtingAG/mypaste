@@ -3,6 +3,16 @@ import XCTest
 @testable import MyPasteCore
 
 final class MosaicDoodleTests: XCTestCase {
+    func testDefaultMosaicModeIsFreehandDoodle() throws {
+        let suite = "com.mypaste.tests.mosaic.default.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        XCTAssertEqual(settings.mosaicMode, .doodle, "默认应是铅笔式彩色涂鸦（对所有未显式存过该键的用户生效）")
+        let omitted = Annotation(kind: .mosaic(points: [CGPoint(x: 0, y: 0), CGPoint(x: 10, y: 0)]))
+        XCTAssertEqual(omitted.mosaicMode, settings.mosaicMode, "Annotation.init 默认模式必须与 AppSettings 默认一致")
+    }
+
     func testMosaicBrushWidthPresetsMapToFourDiameters() {
         let diameters = Annotation.mosaicLineWidthPresets.map { Annotation.mosaicBrushWidth(lineWidth: $0) }
         XCTAssertEqual(diameters, [20, 32, 48, 64], "四档预设应精确对应 20/32/48/64 pt 笔刷直径")
