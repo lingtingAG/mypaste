@@ -281,6 +281,8 @@ public final class HistoryWindowController: NSObject, NSWindowDelegate {
     var testingEntryCount: Int { entries.count }
     /// 测试用：缩略图缓存条数。
     var testingThumbnailCount: Int { thumbnails.count }
+    /// 删除前的确认入口：返回 true 才真正删除。默认弹确认框，测试可注入结果。
+    var confirmDelete: () -> Bool = HistoryWindowController.askDeleteConfirmation
 
     private var cardSize: CGSize { HistoryGridView.cardSize }
     private var gridGap: CGFloat { HistoryGridView.gap }
@@ -628,7 +630,7 @@ public final class HistoryWindowController: NSObject, NSWindowDelegate {
         return nil
     }
 
-    private func select(index: Int) {
+    func select(index: Int) {
         selectedIndex = index
         selectedEntryID = entries.indices.contains(index) ? entries[index].id : nil
         gridView?.setSelectedIndex(index)
@@ -749,13 +751,27 @@ public final class HistoryWindowController: NSObject, NSWindowDelegate {
         NSWorkspace.shared.activateFileViewerSelecting([entry.url])
     }
 
-    @objc private func deleteSelected() {
+    @objc func deleteSelected() {
         guard let entry = selectedEntry else { return }
+        // 确认不通过就什么都不删：选中项、列表、磁盘文件都保持原样
+        guard confirmDelete() else { return }
         selectedIndex = nil
         selectedEntryID = nil
         refreshButtons()
         // 删除在 store 队列异步执行，完成后由 didChange 通知触发 reload
         store.delete(entry, onError: { [weak self] error in self?.presentHistoryError(error) })
+    }
+
+    /// 默认删除确认
+    private static func askDeleteConfirmation() -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "删除这条历史记录？"
+        alert.informativeText = "截图文件会从历史目录中彻底移除，无法恢复。"
+        alert.addButton(withTitle: "删除")
+        alert.addButton(withTitle: "取消")
+        NSApp.activate()
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     @objc private func clearHistory() {

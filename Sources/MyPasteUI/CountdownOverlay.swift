@@ -1,12 +1,18 @@
 import AppKit
 import Carbon.HIToolbox
+import MyPasteCore
 
 /// 截图与录屏共用的倒计时：不抢焦点，点击倒计时、按 Esc（倒计时期间临时注册全局热键，退出即释放）或取消任务都可取消。
 enum CountdownOverlay {
+    /// 录屏倒计时的取消提示：再按一次录屏快捷键也能取消，快捷键取当前设置而不是写死
+    static func recordingCancelHint(shortcut: Shortcut) -> String {
+        "Esc、点击或再按 \(shortcut.displayString) 取消"
+    }
+
     @MainActor
-    static func run(seconds: Int, screen: NSScreen? = nil) async -> Bool {
+    static func run(seconds: Int, screen: NSScreen? = nil, cancelHint: String? = nil) async -> Bool {
         guard seconds > 0 else { return true }
-        let panel = makePanel(seconds: seconds, screen: screen)
+        let panel = makePanel(seconds: seconds, screen: screen, cancelHint: cancelHint)
         let view = panel.contentView as? CountdownView
         panel.orderFrontRegardless()
         var cancelled = false
@@ -60,7 +66,7 @@ enum CountdownOverlay {
             ?? screens.first
     }
 
-    private static func makePanel(seconds: Int, screen: NSScreen?) -> NSPanel {
+    private static func makePanel(seconds: Int, screen: NSScreen?, cancelHint: String?) -> NSPanel {
         let size = CGSize(width: 180, height: 188)
         let visible = (screen ?? preferredScreen())?.visibleFrame
             ?? CGRect(x: 0, y: 0, width: 800, height: 600)
@@ -81,6 +87,7 @@ enum CountdownOverlay {
         panel.isReleasedWhenClosed = false
         let view = CountdownView(frame: CGRect(origin: .zero, size: size))
         view.seconds = seconds
+        if let cancelHint { view.cancelHint = cancelHint }
         view.autoresizingMask = [.width, .height]
         panel.contentView = view
         return panel
@@ -180,6 +187,8 @@ final class CountdownView: NSView {
         }
     }
     var onCancel: (() -> Void)?
+    /// 取消提示：Esc 与点击始终成立；录屏倒计时额外写上「再按录屏快捷键」
+    var cancelHint = "Esc 或点击取消"
     /// 首次变化不播动画：面板刚创建时的初始数字不算「跳了一次」
     private var hasAnimatedOnce = false
 
@@ -248,7 +257,7 @@ final class CountdownView: NSView {
             at: CGPoint(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2 - 10),
             withAttributes: attributes
         )
-        let hint = "Esc 或点击取消" as NSString
+        let hint = cancelHint as NSString
         let hintAttributes: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 11, weight: .medium),
             .foregroundColor: NSColor.white.withAlphaComponent(0.7),

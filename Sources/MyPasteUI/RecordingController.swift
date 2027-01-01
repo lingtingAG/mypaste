@@ -45,9 +45,7 @@ final class RecordingController {
     init(
         settings: AppSettings = .shared,
         recorder: ScreenRecording? = nil,
-        countdown: @escaping (Int, NSScreen) async -> Bool = { seconds, screen in
-            await CountdownOverlay.run(seconds: seconds, screen: screen)
-        },
+        countdown: ((Int, NSScreen) async -> Bool)? = nil,
         makeRegionSelector: @escaping @MainActor () -> RegionSelecting = { RegionSelectionSession() },
         notify: ((String, String?, TimeInterval) -> Void)? = nil
     ) {
@@ -55,7 +53,14 @@ final class RecordingController {
         self.settings = settings
         self.recorder = recorder
         self.makeRegionSelector = makeRegionSelector
-        self.countdown = countdown
+        // 默认倒计时要写明「再按录屏快捷键取消」，快捷键取当前设置
+        self.countdown = countdown ?? { [settings] seconds, screen in
+            await CountdownOverlay.run(
+                seconds: seconds,
+                screen: screen,
+                cancelHint: CountdownOverlay.recordingCancelHint(shortcut: settings.recordShortcut)
+            )
+        }
         self.notify = notify ?? { title, detail, duration in
             AppNotice.show(title: title, detail: detail, duration: duration, dedupe: false)
         }

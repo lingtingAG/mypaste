@@ -451,27 +451,32 @@ final class PinContentView: NSView {
 
         // 隐藏与删除是两件事：隐藏只是收起来，可从菜单栏「显示全部贴图」恢复；
         // 删除是彻底移除该贴图，不可恢复
+        // 键位必须与 keyDown 实际处理的分支一致：隐藏只认 Esc（不占 ⌘H，那是系统的「隐藏应用」），
+        // 删除认 ⌘W 与裸 Delete，菜单只公布 ⌘W，裸 Delete 写在 tooltip 里
         let hide = NSMenuItem(
             title: "隐藏贴图（可从菜单栏恢复）",
             action: #selector(hidePin),
-            keyEquivalent: "h"
+            keyEquivalent: ""
         )
         hide.target = self
-        hide.toolTip = "暂时收起这张贴图，之后可从菜单栏「显示全部贴图」恢复"
+        hide.toolTip = "暂时收起这张贴图，之后可从菜单栏「显示全部贴图」恢复；也可按 Esc"
         menu.addItem(hide)
         let delete = NSMenuItem(
             title: "删除贴图",
             action: #selector(deletePin),
-            keyEquivalent: "\u{8}"
+            keyEquivalent: "w"
         )
+        delete.keyEquivalentModifierMask = [.command]
         delete.target = self
-        delete.toolTip = "彻底移除这张贴图，不可恢复"
+        delete.toolTip = "彻底移除这张贴图（会先确认），无法恢复；也可按 Delete"
         menu.addItem(delete)
         return menu
     }
 
-    /// 删除贴图：关闭窗口并从贴图板移除，不可恢复（与「隐藏贴图」不同）
+    /// 删除贴图：先确认，再关闭窗口并从贴图板移除，不可恢复（与「隐藏贴图」不同）
     @objc func deletePin() {
+        // 确认不通过就什么都不删：窗口、清单、文件都保持原样
+        guard controller?.confirmDelete() == true else { return }
         closePin()
     }
 
@@ -753,6 +758,9 @@ public final class PinWindowController: NSWindowController, NSWindowDelegate {
 
     var onOwnedFileDeleted: ((URL, Bool) -> Void)?
 
+    /// 删除贴图前的确认入口：返回 true 才真正删除。默认弹确认框，测试可注入结果。
+    var confirmDelete: () -> Bool = PinWindowController.askDeleteConfirmation
+
     convenience init(
         image: CGImage,
         frame: CGRect,
@@ -908,6 +916,19 @@ public final class PinWindowController: NSWindowController, NSWindowDelegate {
 
     public func windowDidResize(_ notification: Notification) {
         onGeometryChanged?(self)
+    }
+
+    /// 默认删除确认：贴图窗口是浮动面板，确认框层级必须压过它，否则会被贴图挡住
+    private static func askDeleteConfirmation() -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "删除这张贴图？"
+        alert.informativeText = "贴图及其原图文件会被彻底移除，无法恢复。"
+        alert.addButton(withTitle: "删除")
+        alert.addButton(withTitle: "取消")
+        alert.window.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
+        NSApp.activate()
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     public func closePin() {
