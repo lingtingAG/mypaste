@@ -217,7 +217,7 @@ final class ThemeAndUsageTests: XCTestCase {
         }
     }
 
-    func testStatusButtonConfigurationBranchesByThemeAndCleansUpOnSwitch() {
+    func testStatusButtonConfigurationIsThemeIndependentAndCleansUpOnSwitch() {
         let popoverTarget = NSObject()
         let rightTarget = NSObject()
         let button = NSButton(frame: NSRect(x: 0, y: 0, width: 24, height: 24))
@@ -228,39 +228,18 @@ final class ThemeAndUsageTests: XCTestCase {
             button.gestureRecognizers.compactMap { $0 as? NSClickGestureRecognizer }.filter { $0.buttonMask == 0x2 }
         }
 
-        for theme in [InterfaceTheme.viewfinder, .viewfinder, .stack] {
-            let mode = AppDelegate.configureStatusButton(
-                button, theme: theme,
+        // 三套主题统一走自绘 Popover：左键 action + 右键手势，重复配置不叠加手势
+        for theme in InterfaceTheme.allCases {
+            AppDelegate.configureStatusButton(
+                button,
                 popoverTarget: popoverTarget, popoverAction: leftAction,
                 rightClickTarget: rightTarget, rightClickAction: rightAction
             )
-            XCTAssertEqual(mode, .customPopover)
-            XCTAssertTrue(button.target as AnyObject? === popoverTarget)
-            XCTAssertEqual(button.action, leftAction)
+            XCTAssertTrue(button.target as AnyObject? === popoverTarget, "\(theme) 应走自绘 Popover")
+            XCTAssertEqual(button.action, leftAction, "\(theme) 应保留左键 action")
             XCTAssertEqual(rightGestures().count, 1, "重复配置不得叠加右键手势")
             XCTAssertTrue(rightGestures().first?.target as AnyObject? === rightTarget)
         }
-
-        // 切到方案 B：清空左键 action 与右键手势，改走原生菜单（无残留手势劫持右键）
-        let crossMode = AppDelegate.configureStatusButton(
-            button, theme: .crosshair,
-            popoverTarget: popoverTarget, popoverAction: leftAction,
-            rightClickTarget: rightTarget, rightClickAction: rightAction
-        )
-        XCTAssertEqual(crossMode, .nativeMenu)
-        XCTAssertNil(button.target)
-        XCTAssertNil(button.action)
-        XCTAssertTrue(rightGestures().isEmpty)
-
-        // 再切回方案 C：自定义左右键恢复
-        let backMode = AppDelegate.configureStatusButton(
-            button, theme: .stack,
-            popoverTarget: popoverTarget, popoverAction: leftAction,
-            rightClickTarget: rightTarget, rightClickAction: rightAction
-        )
-        XCTAssertEqual(backMode, .customPopover)
-        XCTAssertTrue(button.target as AnyObject? === popoverTarget)
-        XCTAssertEqual(rightGestures().count, 1)
     }
 
     func testToolbarRowsHaveExactButtonHeightsAndRightMargin() {
