@@ -286,4 +286,12 @@ extension SelectionCanvasView {
         }
         session?.canvasRequestPin(self)
     }
+
+    func requestExtractText() {
+        guard hasUsableSelection else {
+            showToast("请先选择区域")
+            return
+        }
+        session?.canvasRequestExtractText(self)
+    }
 }

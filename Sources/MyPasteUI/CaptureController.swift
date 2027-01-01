@@ -207,6 +207,12 @@ public final class CaptureController {
                 onColorPicked: { [weak self] _ in
                     self?.playSound()
                 },
+                onTextRecognized: { [weak self] result in
+                    guard let self else { return }
+                    TextExtraction.deliver(result, to: self.environment.pasteboard)
+                    // 只有取到文字才响：未识别 / 失败不该听起来像成功
+                    if case .success = result { self.playSound() }
+                },
                 onClosed: { [weak self] in
                     // 会话一结束就释放引用：写盘等异步收尾期间不能挡住新的截图
                     self?.session = nil

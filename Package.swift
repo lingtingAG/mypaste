@@ -12,7 +12,10 @@ let package = Package(
         .target(
             name: "MyPasteCore",
             path: "Sources/MyPasteCore",
-            linkerSettings: [.linkedFramework("Carbon")]
+            linkerSettings: [
+                .linkedFramework("Carbon"),
+                .linkedFramework("Vision"),
+            ]
         ),
         .target(
             name: "MyPasteUI",

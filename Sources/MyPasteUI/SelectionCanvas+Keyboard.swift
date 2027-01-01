@@ -79,6 +79,7 @@ extension SelectionCanvasView {
         case pin
         case copyColor
         case fontSize
+        case extractText
         case undo
         case redo
     }
@@ -112,6 +113,8 @@ extension SelectionCanvasView {
         (.pin, "p", [.command]),
         (.copyColor, "l", [.command]),
         (.fontSize, "f", [.command, .shift]),
+        // 提取文字与文字工具同键位、只多一个 Shift：⌘T 不在主菜单里，⇧⌘T 不会被菜单吃掉
+        (.extractText, "t", [.command, .shift]),
         // 撤销 / 重做与编辑菜单共享同一组合与同一动作，列入表里才能在设置说明中一并列出
         (.undo, "z", [.command]),
         (.redo, "z", [.command, .shift]),
@@ -148,6 +151,8 @@ extension SelectionCanvasView {
             copyColorUnderCursor()
         case .fontSize:
             toolbar?.presentFontSizeMenu()
+        case .extractText:
+            requestExtractText()
         case .undo:
             undoLastAnnotation()
         case .redo:

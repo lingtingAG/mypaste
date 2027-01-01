@@ -149,6 +149,8 @@ extension SelectionCanvasView {
             requestSave()
         case .pin:
             requestPin()
+        case .extractText:
+            requestExtractText()
         case .close:
             session?.cancel()
         }

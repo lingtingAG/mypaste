@@ -12,6 +12,7 @@ public enum EditorToolbarAction {
     case copy
     case save
     case pin
+    case extractText
     case close
 }
 
@@ -956,11 +957,19 @@ public final class EditorToolbarView: NSView {
 
         let saveButton = ToolbarButton(symbolNames: ["square.and.arrow.down"], tooltip: "保存\(Self.shortcutHint(for: .save))", accessibilityLabel: "保存", theme: appliedTheme)
         let pinButton = ToolbarButton(symbolNames: ["pin"], tooltip: "贴图\(Self.shortcutHint(for: .pin))", accessibilityLabel: "贴图", theme: appliedTheme)
+        let extractButton = ToolbarButton(
+            symbolNames: ["text.viewfinder", "doc.text.magnifyingglass"],
+            tooltip: "提取文字\(Self.shortcutHint(for: .extractText))",
+            accessibilityLabel: "提取文字",
+            theme: appliedTheme
+        )
         let closeButton = ToolbarButton(symbolNames: ["xmark"], tooltip: "取消 (Esc)", accessibilityLabel: "取消", theme: appliedTheme)
         saveButton.target = self
         saveButton.action = #selector(saveClicked)
         pinButton.target = self
         pinButton.action = #selector(pinClicked)
+        extractButton.target = self
+        extractButton.action = #selector(extractTextClicked)
         closeButton.target = self
         closeButton.action = #selector(closeClicked)
 
@@ -994,6 +1003,7 @@ public final class EditorToolbarView: NSView {
         trailingSpacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         trailingSpacer.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         row1.addArrangedSubview(trailingSpacer)
+        row1.addArrangedSubview(extractButton)
         row1.addArrangedSubview(copyButton)
         row1.addArrangedSubview(saveButton)
         row1.addArrangedSubview(pinButton)
@@ -1226,6 +1236,10 @@ public final class EditorToolbarView: NSView {
 
     @objc private func pinClicked() {
         delegate?.toolbar(self, perform: .pin)
+    }
+
+    @objc private func extractTextClicked() {
+        delegate?.toolbar(self, perform: .extractText)
     }
 
     @objc private func closeClicked() {

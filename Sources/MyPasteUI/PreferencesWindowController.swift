@@ -1682,6 +1682,7 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         case .pin: return "贴图并完成"
         case .copyColor: return "复制颜色"
         case .fontSize: return "选择字号"
+        case .extractText: return "提取文字"
         case .undo: return "撤销"
         case .redo: return "重做"
         }

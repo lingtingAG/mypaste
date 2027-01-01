@@ -35,6 +35,7 @@ final class PinContentView: NSView {
     private var trackingAreaRef: NSTrackingArea?
     /// HUD 文案：画在已隐藏的视图上等于没有反馈
     private(set) var hudText: String?
+    private var hudOwner: UInt64?
     private var hudWorkItem: DispatchWorkItem?
     // 连续缩放期间不重绘整图，由 WindowServer 拉伸已有 backing store
     fileprivate var isInteractivelyResizing = false
@@ -399,6 +400,9 @@ final class PinContentView: NSView {
         let save = NSMenuItem(title: "保存图片…", action: #selector(saveImage), keyEquivalent: "s")
         save.target = self
         menu.addItem(save)
+        let extract = NSMenuItem(title: "提取文字", action: #selector(extractText), keyEquivalent: "")
+        extract.target = self
+        menu.addItem(extract)
         menu.addItem(.separator())
 
         let zoomMenu = NSMenu()
@@ -488,6 +492,29 @@ final class PinContentView: NSView {
 
     @objc private func copyImageOnly() {
         copyOriginalImage()
+    }
+
+    /// 取字：识别在后台串行队列，写剪贴板前比对代次（与复制原图同一条规则）。
+    @objc func extractText() {
+        let token = ExportGeneration.shared.claim()
+        flash("正在识别文字…", duration: nil, owner: token)
+        backing.withOriginalImage { [weak self] image in
+            // 每条终止路径都撤自己的提示：过期也要撤，否则别的贴图 claim 代次后会留下永久 HUD
+            guard ExportGeneration.shared.isCurrent(token) else {
+                self?.dismissFlash(owner: token)
+                return
+            }
+            guard let image else {
+                self?.dismissFlash(owner: token)
+                AppNotice.show(title: "文字识别失败", detail: "贴图原图不可用", duration: 2.5, dedupe: false)
+                return
+            }
+            TextExtraction.recognize(image) { result in
+                self?.dismissFlash(owner: token)
+                guard ExportGeneration.shared.isCurrent(token) else { return }
+                TextExtraction.deliver(result, to: .general)
+            }
+        }
     }
 
     private func copyOriginalImage() {
@@ -637,16 +664,32 @@ final class PinContentView: NSView {
         }
     }
 
-    func flash(_ message: String) {
+    /// `duration` 传 nil 表示常驻，必须由 `dismissFlash(owner:)` 撤掉（取字冷启动可达 27s）。
+    func flash(_ message: String, duration: TimeInterval? = 1.3, owner: UInt64? = nil) {
         hudText = message
+        hudOwner = owner
         needsDisplay = true
         hudWorkItem?.cancel()
+        hudWorkItem = nil
+        guard let duration else { return }
         let work = DispatchWorkItem { [weak self] in
             self?.hudText = nil
+            self?.hudOwner = nil
             self?.needsDisplay = true
         }
         hudWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.3, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: work)
+    }
+
+    /// 只撤掉仍归 `owner` 的那条提示：文案相同分不清「更新的那次取字还占着」和「它其实是我的」，
+    /// 过期路径一旦不撤就会永久残留。
+    func dismissFlash(owner: UInt64) {
+        guard hudOwner == owner else { return }
+        hudWorkItem?.cancel()
+        hudWorkItem = nil
+        hudText = nil
+        hudOwner = nil
+        needsDisplay = true
     }
 
     private func playSound() {

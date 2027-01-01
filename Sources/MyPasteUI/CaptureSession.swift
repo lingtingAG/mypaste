@@ -89,6 +89,8 @@ public final class CaptureSession {
         public var onSaveFailed: (Error) -> Void
         public var onCancel: () -> Void
         public var onColorPicked: (String) -> Void
+        /// 取字结果：写剪贴板与提示由宿主负责（会话本身不碰剪贴板）。
+        public var onTextRecognized: (Result<[RecognizedLine], TextRecognition.Failure>) -> Void
         /// 会话已结束（覆盖层已关闭）：宿主必须在此立即释放会话引用。
         /// 写盘等异步收尾可能滞后于会话结束，引用不释放会让后续截图被"会话存在"的判断拦下
         public var onClosed: () -> Void
@@ -101,6 +103,7 @@ public final class CaptureSession {
             onSaveFailed: @escaping (Error) -> Void,
             onCancel: @escaping () -> Void,
             onColorPicked: @escaping (String) -> Void,
+            onTextRecognized: @escaping (Result<[RecognizedLine], TextRecognition.Failure>) -> Void = { _ in },
             onClosed: @escaping () -> Void
         ) {
             self.onCopy = onCopy
@@ -110,6 +113,7 @@ public final class CaptureSession {
             self.onSaveFailed = onSaveFailed
             self.onCancel = onCancel
             self.onColorPicked = onColorPicked
+            self.onTextRecognized = onTextRecognized
             self.onClosed = onClosed
         }
     }
@@ -272,6 +276,45 @@ public final class CaptureSession {
 
     public func canvasRequestPin(_ canvas: SelectionCanvasView) {
         finishExport(from: canvas, then: callbacks.onPin, joinsClipboardGeneration: false)
+    }
+
+    /// 取字：与复制同一份合成图（含标注），会话保持打开——取字不结束截图。
+    public func canvasRequestExtractText(_ canvas: SelectionCanvasView) {
+        guard !isClosed else { return }
+        guard let export = snapshotExport(from: canvas) else {
+            canvas.showToast("合成截图失败，请调整选区后重试")
+            return
+        }
+        // 与复制共用剪贴板代次：更新的写入会让在途识别结果作废
+        let token = exportGeneration.next()
+        let generation = exportGeneration
+        // 常驻提示按 token 认领：首次识别要编译模型（实测 27s），定时消失会让界面看着像卡死
+        canvas.showToast("正在识别文字…", duration: nil, owner: token)
+        Self.composeQueue.async { [weak canvas] in
+            if Self.testingComposeDelay > 0 {
+                Thread.sleep(forTimeInterval: Self.testingComposeDelay)
+            }
+            guard let image = ImageComposer.compose(
+                baseImage: export.baseImage,
+                selectionRect: export.selection,
+                screenScale: export.scale,
+                annotations: export.annotations
+            ) else {
+                DispatchQueue.main.async {
+                    canvas?.dismissToast(owner: token)
+                    guard !self.isClosed, generation.isCurrent(token) else { return }
+                    self.callbacks.onTextRecognized(.failure(.visionFailed("合成截图失败")))
+                }
+                return
+            }
+            TextExtraction.recognize(image) { result in
+                // 每条终止路径都撤自己的提示（含过期）：按 token 认领，撤不掉更新的那次取字的
+                canvas?.dismissToast(owner: token)
+                // 会话已结束（用户按了 Esc）或已被更新的写入取代：不写剪贴板
+                guard !self.isClosed, generation.isCurrent(token) else { return }
+                self.callbacks.onTextRecognized(result)
+            }
+        }
     }
 
     public func canvasRequestSave(_ canvas: SelectionCanvasView) {

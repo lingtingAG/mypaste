@@ -152,6 +152,7 @@ public final class SelectionCanvasView: NSView, EditorToolbarDelegate {
     }
 
     var toastText: String?
+    var toastOwner: UInt64?
     var toastWorkItem: DispatchWorkItem?
     var trackingAreaRef: NSTrackingArea?
     var didPickColor = false
@@ -278,15 +279,34 @@ public final class SelectionCanvasView: NSView, EditorToolbarDelegate {
         )
     }
 
-    func showToast(_ text: String, duration: TimeInterval = 1.5) {
+    /// `duration` 传 nil 表示常驻，必须由 `dismissToast(owner:)` 撤掉。
+    /// 取字首次调用要编译模型（实测 27s），定时消失的提示会让界面看着像卡死。
+    func showToast(_ text: String, duration: TimeInterval? = 1.5, owner: UInt64? = nil) {
         toastText = text
+        toastOwner = owner
         toastWorkItem?.cancel()
-        let workItem = DispatchWorkItem { [weak self] in
-            self?.toastText = nil
-            self?.needsDisplay = true
+        toastWorkItem = nil
+        if let duration {
+            let workItem = DispatchWorkItem { [weak self] in
+                self?.toastText = nil
+                self?.toastOwner = nil
+                self?.needsDisplay = true
+            }
+            toastWorkItem = workItem
+            DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: workItem)
         }
-        toastWorkItem = workItem
-        DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: workItem)
+        needsDisplay = true
+    }
+
+    /// 只撤掉仍归 `owner` 的那条提示。
+    /// 按文案匹配不够：更新的那次取字文案相同，分不清「它还占着」和「它其实是我的」，
+    /// 过期路径一旦不撤就会永久残留。
+    func dismissToast(owner: UInt64) {
+        guard toastOwner == owner else { return }
+        toastWorkItem?.cancel()
+        toastWorkItem = nil
+        toastText = nil
+        toastOwner = nil
         needsDisplay = true
     }
 
