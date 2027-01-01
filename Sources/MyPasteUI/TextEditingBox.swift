@@ -53,7 +53,8 @@ final class TextEditingBox: NSView, NSTextFieldDelegate {
         textField.cell?.wraps = true
         textField.cell?.isScrollable = false
         textField.cell?.lineBreakMode = .byWordWrapping
-        textField.appearance = NSAppearance(named: .aqua)
+        // 不再强制 .aqua：跟随画布（darkAqua），否则输入框的插入点 / 选区 / 字段编辑器
+        // 会按浅色外观绘制，与深色画布和工具栏不是一套。
         textField.delegate = self
         textField.setAccessibilityLabel("文字输入")
         textField.stringValue = text

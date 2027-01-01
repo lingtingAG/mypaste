@@ -35,7 +35,10 @@ final class ToolbarButton: NSView {
     var target: AnyObject?
     var action: Selector?
     var isEnabled = true
-    private var isPressing = false
+    /// 按下态与悬停态走同一条 `updateBackground()`：底色都落在图层上，按下只是更实一档。
+    private var isPressing = false {
+        didSet { updateBackground() }
+    }
     var theme: InterfaceTheme
 
     var isSelectedState = false {
@@ -217,11 +220,14 @@ final class ToolbarButton: NSView {
         let target: CGColor
         let fg: NSColor
         if isAccent {
-            target = (isHovering ? tokens.accentHoverFill : tokens.accentFill).cgColor
+            target = (isPressing ? tokens.accentPressedFill : (isHovering ? tokens.accentHoverFill : tokens.accentFill)).cgColor
             fg = NSColor.white
         } else if isSelectedState {
             target = tokens.selectedFill.cgColor
             fg = tokens.selectedInk
+        } else if isPressing {
+            target = UITheme.pressedFill.cgColor
+            fg = NSColor.white
         } else if isHovering {
             target = UITheme.hoverFill.cgColor
             fg = NSColor.white
@@ -290,6 +296,10 @@ private final class ColorSwatchButton: NSButton {
     private var isHovering = false {
         didSet { needsDisplay = true }
     }
+    /// 按下态：走真实 `mouseDown` / `mouseUp` 事件，底色与悬停底同位置、更实一档。
+    private var isPressing = false {
+        didSet { needsDisplay = true }
+    }
     private var trackingAreaRef: NSTrackingArea?
 
     init(color: RGBAColor) {
@@ -326,12 +336,26 @@ private final class ColorSwatchButton: NSButton {
             let ring = NSBezierPath(ovalIn: circle.insetBy(dx: -3.5, dy: -3.5))
             ring.lineWidth = 1.5
             ring.stroke()
+        } else if isPressing {
+            UITheme.swatchPressedRingColor.setStroke()
+            let ring = NSBezierPath(ovalIn: circle.insetBy(dx: -3, dy: -3))
+            ring.lineWidth = 1
+            ring.stroke()
         } else if isHovering {
             UITheme.swatchHoverRingColor.setStroke()
             let ring = NSBezierPath(ovalIn: circle.insetBy(dx: -3, dy: -3))
             ring.lineWidth = 1
             ring.stroke()
         }
+    }
+
+    /// 包住 NSButton 自带的跟踪循环：按下期间保持按下态，抬起（含拖出按钮外再松手）后恢复。
+    override func mouseDown(with event: NSEvent) {
+        isPressing = true
+        displayIfNeeded()
+        super.mouseDown(with: event)
+        isPressing = false
+        displayIfNeeded()
     }
 
     override func updateTrackingAreas() {
@@ -351,6 +375,10 @@ private final class WidthDotButton: NSButton {
         didSet { needsDisplay = true }
     }
     private var isHovering = false {
+        didSet { needsDisplay = true }
+    }
+    /// 按下态：走真实 `mouseDown` / `mouseUp` 事件，底色与悬停底同位置、更实一档。
+    private var isPressing = false {
         didSet { needsDisplay = true }
     }
     private var trackingAreaRef: NSTrackingArea?
@@ -375,8 +403,8 @@ private final class WidthDotButton: NSButton {
 
     override func draw(_ dirtyRect: NSRect) {
         let tokens = UITheme.tokens(for: theme)
-        if isSelectedState || isHovering {
-            let fill: NSColor = isSelectedState ? tokens.selectedFill : UITheme.hoverFill
+        if isSelectedState || isHovering || isPressing {
+            let fill: NSColor = isSelectedState ? tokens.selectedFill : (isPressing ? UITheme.pressedFill : UITheme.hoverFill)
             fill.setFill()
             NSBezierPath(
                 roundedRect: bounds.insetBy(dx: 1, dy: 2),
@@ -394,6 +422,15 @@ private final class WidthDotButton: NSButton {
         let fg: NSColor = isSelectedState ? tokens.selectedDotInk : UITheme.inkDimmed
         fg.setFill()
         NSBezierPath(roundedRect: dot, xRadius: height / 2, yRadius: height / 2).fill()
+    }
+
+    /// 包住 NSButton 自带的跟踪循环：按下期间保持按下态，抬起（含拖出按钮外再松手）后恢复。
+    override func mouseDown(with event: NSEvent) {
+        isPressing = true
+        displayIfNeeded()
+        super.mouseDown(with: event)
+        isPressing = false
+        displayIfNeeded()
     }
 
     override func updateTrackingAreas() {
@@ -414,6 +451,8 @@ private final class MosaicBrushDotButton: NSButton {
     let theme: InterfaceTheme
     var isSelectedState = false { didSet { needsDisplay = true } }
     private var isHovering = false { didSet { needsDisplay = true } }
+    /// 按下态：走真实 `mouseDown` / `mouseUp` 事件，底色与悬停底同位置、更实一档。
+    private var isPressing = false { didSet { needsDisplay = true } }
     private var trackingAreaRef: NSTrackingArea?
 
     init(lineWidth: CGFloat, theme: InterfaceTheme) {
@@ -437,8 +476,8 @@ private final class MosaicBrushDotButton: NSButton {
 
     override func draw(_ dirtyRect: NSRect) {
         let tokens = UITheme.tokens(for: theme)
-        if isSelectedState || isHovering {
-            let fill: NSColor = isSelectedState ? tokens.selectedFill : UITheme.softHoverFill
+        if isSelectedState || isHovering || isPressing {
+            let fill: NSColor = isSelectedState ? tokens.selectedFill : (isPressing ? UITheme.softPressedFill : UITheme.softHoverFill)
             fill.setFill()
             NSBezierPath(
                 roundedRect: bounds.insetBy(dx: 1, dy: 1),
@@ -450,6 +489,15 @@ private final class MosaicBrushDotButton: NSButton {
         fg.setFill()
         let d = dotDiameter
         NSBezierPath(ovalIn: NSRect(x: (bounds.width - d) / 2, y: (bounds.height - d) / 2, width: d, height: d)).fill()
+    }
+
+    /// 包住 NSButton 自带的跟踪循环：按下期间保持按下态，抬起（含拖出按钮外再松手）后恢复。
+    override func mouseDown(with event: NSEvent) {
+        isPressing = true
+        displayIfNeeded()
+        super.mouseDown(with: event)
+        isPressing = false
+        displayIfNeeded()
     }
 
     override func updateTrackingAreas() {
@@ -468,6 +516,8 @@ final class MosaicModeSegmentView: NSView {
     var onSelect: ((MosaicMode) -> Void)?
     private(set) var selectedMode: MosaicMode
     private var hoverIndex = -1
+    /// 按下态：与悬停段同一矩形，底色更实一档。
+    private var pressIndex = -1
     private var trackingAreaRef: NSTrackingArea?
     private let theme: InterfaceTheme
 
@@ -516,6 +566,13 @@ final class MosaicModeSegmentView: NSView {
                     xRadius: UITheme.segmentCornerRadius,
                     yRadius: UITheme.segmentCornerRadius
                 ).fill()
+            } else if pressIndex == index {
+                UITheme.segmentPressedFill.setFill()
+                NSBezierPath(
+                    roundedRect: segRect,
+                    xRadius: UITheme.segmentCornerRadius,
+                    yRadius: UITheme.segmentCornerRadius
+                ).fill()
             } else if hoverIndex == index {
                 UITheme.segmentHoverFill.setFill()
                 NSBezierPath(
@@ -544,11 +601,19 @@ final class MosaicModeSegmentView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         let local = convert(event.locationInWindow, from: nil)
-        let next: MosaicMode = local.x < bounds.midX ? .pixel : .doodle
+        pressIndex = local.x < bounds.midX ? 0 : 1
+        needsDisplay = true
+        let next: MosaicMode = pressIndex == 0 ? .pixel : .doodle
         guard next != selectedMode else { return }
         selectedMode = next
         needsDisplay = true
         onSelect?(next)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard pressIndex != -1 else { return }
+        pressIndex = -1
+        needsDisplay = true
     }
 
     override func updateTrackingAreas() {
@@ -577,6 +642,10 @@ private final class FontSizeButton: NSButton {
     private(set) var fontSize: CGFloat
     var onSelect: ((CGFloat) -> Void)?
     private var isHovering = false {
+        didSet { needsDisplay = true }
+    }
+    /// 按下态：字号菜单弹出期间按钮保持按下底，与悬停底同位置、更实一档。
+    private var isPressing = false {
         didSet { needsDisplay = true }
     }
     private var trackingAreaRef: NSTrackingArea?
@@ -609,8 +678,9 @@ private final class FontSizeButton: NSButton {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        if isHovering {
-            UITheme.softHoverFill.setFill()
+        if isHovering || isPressing {
+            let fill: NSColor = isPressing ? UITheme.softPressedFill : UITheme.softHoverFill
+            fill.setFill()
             NSBezierPath(
                 roundedRect: bounds.insetBy(dx: 1, dy: 1),
                 xRadius: UITheme.highlightCornerRadius,
@@ -619,7 +689,8 @@ private final class FontSizeButton: NSButton {
         }
         let title = "字号 \(Int(fontSize))"
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 10.5, weight: .medium),
+            // 等宽数字：字号是工具栏里唯一每次点击都变的数字，比例数字会让标签宽度随数字跳动
+            .font: UITheme.monospacedFont(size: 10.5, weight: .medium),
             .foregroundColor: UITheme.fontSizeLabelColor,
         ]
         let size = (title as NSString).size(withAttributes: attributes)
@@ -646,7 +717,11 @@ private final class FontSizeButton: NSButton {
     }
 
     override func mouseDown(with event: NSEvent) {
+        isPressing = true
+        displayIfNeeded()
         presentMenu(at: convert(event.locationInWindow, from: nil))
+        isPressing = false
+        displayIfNeeded()
     }
 
     /// 弹出字号菜单：鼠标点击与 ⌘⇧F 快捷键共用

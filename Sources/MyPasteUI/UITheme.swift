@@ -41,6 +41,8 @@ enum UITheme {
 
     /// 悬停底色
     static var hoverFill: NSColor { NSColor.white.withAlphaComponent(0.12) }
+    /// 按下底色：与悬停底**同一位置、同一圆角**，只是更实一档，让「按住了」肉眼可辨
+    static var pressedFill: NSColor { NSColor.white.withAlphaComponent(0.22) }
     /// 选中底色（当前工具、当前线宽）：随界面主题变化（方案 B 为反白胶囊）
     static var selectedFill: NSColor {
         tokens(for: AppSettings.shared.interfaceTheme).selectedFill
@@ -67,13 +69,19 @@ enum UITheme {
     /// 色板圆点的描边与悬停外环
     static var swatchBorderColor: NSColor { NSColor.black.withAlphaComponent(0.35) }
     static var swatchHoverRingColor: NSColor { NSColor.white.withAlphaComponent(0.55) }
+    /// 色板按下外环：与悬停外环同位置同线宽，颜色更实
+    static var swatchPressedRingColor: NSColor { NSColor.white.withAlphaComponent(0.9) }
     /// 选项区（马赛克笔刷、字号）的悬停底：比按钮悬停底更淡
     static var softHoverFill: NSColor { NSColor.white.withAlphaComponent(0.1) }
+    /// 选项区的按下底：同样位置，比 softHoverFill 更实一档
+    static var softPressedFill: NSColor { NSColor.white.withAlphaComponent(0.18) }
     static let highlightCornerRadius: CGFloat = 5
     static let brushHighlightCornerRadius: CGFloat = 7
     /// 马赛克分段开关的轨道 / 悬停段 / 未选中文字
     static var segmentTrackFill: NSColor { NSColor.white.withAlphaComponent(0.08) }
     static var segmentHoverFill: NSColor { NSColor.white.withAlphaComponent(0.08) }
+    /// 分段按下底：与悬停段同位置，比 segmentHoverFill 更实一档
+    static var segmentPressedFill: NSColor { NSColor.white.withAlphaComponent(0.18) }
     static var segmentIdleLabelColor: NSColor { NSColor.white.withAlphaComponent(0.76) }
     static let segmentTrackCornerRadius: CGFloat = 8
     static let segmentCornerRadius: CGFloat = 6
@@ -154,6 +162,8 @@ enum UITheme {
         // 按钮状态：强调按钮画法（实心填充 / 描边）、选中底与选中前景
         let accentFill: NSColor
         let accentHoverFill: NSColor
+        /// 强调按钮按下底：与强调悬停底同一位置，更实 / 更亮一档
+        let accentPressedFill: NSColor
         let accentOutlineWidth: CGFloat
         let accentOutlineColor: NSColor?
         let selectedFill: NSColor
@@ -186,6 +196,7 @@ enum UITheme {
         iconButtonWidth: 30, iconButtonCornerRadius: 7, iconSymbolPointSize: 13.5,
         panelCornerRadius: 11, toolRowSpacing: 2, copyButtonShowsLabel: true, groupsToolsInPods: false,
         accentFill: brandAccent, accentHoverFill: brandAccent.withAlphaComponent(0.95),
+        accentPressedFill: brandAccent.blended(withFraction: 0.24, of: NSColor.white) ?? brandAccent,
         accentOutlineWidth: 0, accentOutlineColor: nil,
         selectedFill: brandAccent, selectedInk: NSColor.white, selectedDotInk: NSColor.white.withAlphaComponent(0.92),
         menuPanelFill: NSColor(srgbRed: 0.973, green: 0.978, blue: 0.984, alpha: 1),
@@ -200,6 +211,7 @@ enum UITheme {
         iconButtonWidth: 28, iconButtonCornerRadius: 8, iconSymbolPointSize: 13,
         panelCornerRadius: 14, toolRowSpacing: 2, copyButtonShowsLabel: false, groupsToolsInPods: false,
         accentFill: NSColor.clear, accentHoverFill: NSColor.white.withAlphaComponent(0.14),
+        accentPressedFill: NSColor.white.withAlphaComponent(0.24),
         accentOutlineWidth: 1.2, accentOutlineColor: NSColor.white.withAlphaComponent(0.85),
         selectedFill: NSColor.white.withAlphaComponent(0.95), selectedInk: brandAccent, selectedDotInk: brandAccent.withAlphaComponent(0.92),
         menuPanelFill: NSColor(srgbRed: 0.973, green: 0.978, blue: 0.984, alpha: 1),
@@ -214,6 +226,7 @@ enum UITheme {
         iconButtonWidth: 28, iconButtonCornerRadius: 12, iconSymbolPointSize: 13,
         panelCornerRadius: 16, toolRowSpacing: 8, copyButtonShowsLabel: true, groupsToolsInPods: true,
         accentFill: brandAccent, accentHoverFill: brandAccent.withAlphaComponent(0.95),
+        accentPressedFill: brandAccent.blended(withFraction: 0.24, of: NSColor.white) ?? brandAccent,
         accentOutlineWidth: 0, accentOutlineColor: nil,
         selectedFill: brandAccent, selectedInk: NSColor.white, selectedDotInk: NSColor.white.withAlphaComponent(0.92),
         menuPanelFill: NSColor(srgbRed: 0.955, green: 0.968, blue: 0.976, alpha: 1),
