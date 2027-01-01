@@ -98,20 +98,52 @@ enum UITheme {
     static var menuHeaderGradientEnd: NSColor { NSColor(srgbRed: 0.031, green: 0.145, blue: 0.180, alpha: 1) }
     static var menuHeaderShortcutColor: NSColor { NSColor.white.withAlphaComponent(0.78) }
 
+    // MARK: - 三套主题共用的几何与配色
+
+    // 三套主题取值完全相同的量放这里：它们不携带主题差异，留在一组组令牌里只会让
+    // 「主题到底改了什么」需要逐块 diff 才看得出来。
+
+    // 工具栏按钮
+    static let labeledSymbolPointSize: CGFloat = 13
+    static let iconButtonHeight: CGFloat = 28
+
+    // 胶囊舱
+    static let podCornerRadius: CGFloat = 15
+    static var podFill: NSColor { NSColor.white.withAlphaComponent(0.07) }
+    static let podInsetX: CGFloat = 4
+    static let podInsetY: CGFloat = 2
+    static let podSpacing: CGFloat = 2
+    static let podHeight: CGFloat = 32
+
+    // 自绘下拉面板
+    static let menuTitleHeight: CGFloat = 20
+    static let menuSectionSeparatorTopGap: CGFloat = 3
+    static let menuSectionSeparatorBottomGap: CGFloat = 9
+    static let menuCardX: CGFloat = 9
+    static let menuCardWidthInset: CGFloat = 18
+    static let menuCardBottomPadding: CGFloat = 5
+    static let menuCardGap: CGFloat = 10
+    static let menuCardCornerRadius: CGFloat = 9
+    static var menuCardStroke: NSColor { NSColor(srgbRed: 0.906, green: 0.925, blue: 0.945, alpha: 1) }
+    static let menuWarningRowHeight: CGFloat = 30
+    static let menuWarningRowStep: CGFloat = 32
+    static let menuWarningCardTopOffset: CGFloat = 5
+    static let menuWarningSeparatorOffset: CGFloat = 2
+    static let menuWarningTopGap: CGFloat = 10
+
     // MARK: - 界面主题令牌
 
-    /// 一套界面主题的全部外观令牌。
+    /// 一套界面主题中**真正随主题变化**的外观令牌。
     ///
-    /// 工具栏按钮几何、强调 / 选中画法、自绘下拉面板的行高与分区标题位置、卡片与分隔线
+    /// 工具栏按钮几何、强调 / 选中画法、自绘下拉面板的行高与分区标题位置、卡片开关
     /// 都只从这里取值；视图里不再按 `theme` 分支。改主题外观只改下面三组实例。
+    /// 三套主题取值相同的量见上面的共享常量。
     struct ThemeTokens {
         // 工具栏按钮几何
         let labeledButtonWidth: CGFloat
         let labeledButtonHeight: CGFloat
         let labeledButtonCornerRadius: CGFloat
-        let labeledSymbolPointSize: CGFloat
         let iconButtonWidth: CGFloat
-        let iconButtonHeight: CGFloat
         let iconButtonCornerRadius: CGFloat
         let iconSymbolPointSize: CGFloat
         // 面板与行布局
@@ -119,13 +151,6 @@ enum UITheme {
         let toolRowSpacing: CGFloat
         let copyButtonShowsLabel: Bool
         let groupsToolsInPods: Bool
-        // 胶囊舱：只在 groupsToolsInPods 为真时构造
-        let podCornerRadius: CGFloat
-        let podFill: NSColor
-        let podInsetX: CGFloat
-        let podInsetY: CGFloat
-        let podSpacing: CGFloat
-        let podHeight: CGFloat
         // 按钮状态：强调按钮画法（实心填充 / 描边）、选中底与选中前景
         let accentFill: NSColor
         let accentHoverFill: NSColor
@@ -141,25 +166,11 @@ enum UITheme {
         let menuRowPitch: CGFloat
         let menuTitleX: CGFloat
         let menuTitleWidth: CGFloat
-        let menuTitleHeight: CGFloat
         let menuTitleTopOffset: CGFloat
         let menuFirstRowTopOffset: CGFloat
         let menuRowX: CGFloat
         let menuRowWidthInset: CGFloat
         let menuRowHeight: CGFloat
-        let menuSectionSeparatorTopGap: CGFloat
-        let menuSectionSeparatorBottomGap: CGFloat
-        let menuCardX: CGFloat
-        let menuCardWidthInset: CGFloat
-        let menuCardBottomPadding: CGFloat
-        let menuCardGap: CGFloat
-        let menuCardCornerRadius: CGFloat
-        let menuCardStroke: NSColor
-        let menuWarningRowHeight: CGFloat
-        let menuWarningRowStep: CGFloat
-        let menuWarningCardTopOffset: CGFloat
-        let menuWarningSeparatorOffset: CGFloat
-        let menuWarningTopGap: CGFloat
     }
 
     static func tokens(for theme: InterfaceTheme) -> ThemeTokens {
@@ -171,63 +182,45 @@ enum UITheme {
     }
 
     private static let viewfinderTokens = ThemeTokens(
-        labeledButtonWidth: 62, labeledButtonHeight: 28, labeledButtonCornerRadius: 7, labeledSymbolPointSize: 13,
-        iconButtonWidth: 30, iconButtonHeight: 28, iconButtonCornerRadius: 7, iconSymbolPointSize: 13.5,
+        labeledButtonWidth: 62, labeledButtonHeight: 28, labeledButtonCornerRadius: 7,
+        iconButtonWidth: 30, iconButtonCornerRadius: 7, iconSymbolPointSize: 13.5,
         panelCornerRadius: 11, toolRowSpacing: 2, copyButtonShowsLabel: true, groupsToolsInPods: false,
-        podCornerRadius: 15, podFill: NSColor.white.withAlphaComponent(0.07), podInsetX: 4, podInsetY: 2, podSpacing: 2, podHeight: 32,
         accentFill: brandAccent, accentHoverFill: brandAccent.withAlphaComponent(0.95),
         accentOutlineWidth: 0, accentOutlineColor: nil,
         selectedFill: brandAccent, selectedInk: NSColor.white, selectedDotInk: NSColor.white.withAlphaComponent(0.92),
         menuPanelFill: NSColor(srgbRed: 0.973, green: 0.978, blue: 0.984, alpha: 1),
         menuUsesCards: false,
         menuTopInset: 8, menuRowPitch: 33,
-        menuTitleX: 16, menuTitleWidth: 220, menuTitleHeight: 20, menuTitleTopOffset: 0,
-        menuFirstRowTopOffset: 22, menuRowX: 8, menuRowWidthInset: 16, menuRowHeight: 31,
-        menuSectionSeparatorTopGap: 3, menuSectionSeparatorBottomGap: 9,
-        menuCardX: 9, menuCardWidthInset: 18, menuCardBottomPadding: 5, menuCardGap: 10,
-        menuCardCornerRadius: 9, menuCardStroke: NSColor(srgbRed: 0.906, green: 0.925, blue: 0.945, alpha: 1),
-        menuWarningRowHeight: 30, menuWarningRowStep: 32,
-        menuWarningCardTopOffset: 5, menuWarningSeparatorOffset: 2, menuWarningTopGap: 10
+        menuTitleX: 16, menuTitleWidth: 220, menuTitleTopOffset: 0,
+        menuFirstRowTopOffset: 22, menuRowX: 8, menuRowWidthInset: 16, menuRowHeight: 31
     )
 
     private static let crosshairTokens = ThemeTokens(
-        labeledButtonWidth: 62, labeledButtonHeight: 28, labeledButtonCornerRadius: 14, labeledSymbolPointSize: 13,
-        iconButtonWidth: 28, iconButtonHeight: 28, iconButtonCornerRadius: 8, iconSymbolPointSize: 13,
+        labeledButtonWidth: 62, labeledButtonHeight: 28, labeledButtonCornerRadius: 14,
+        iconButtonWidth: 28, iconButtonCornerRadius: 8, iconSymbolPointSize: 13,
         panelCornerRadius: 14, toolRowSpacing: 2, copyButtonShowsLabel: false, groupsToolsInPods: false,
-        podCornerRadius: 15, podFill: NSColor.white.withAlphaComponent(0.07), podInsetX: 4, podInsetY: 2, podSpacing: 2, podHeight: 32,
         accentFill: NSColor.clear, accentHoverFill: NSColor.white.withAlphaComponent(0.14),
         accentOutlineWidth: 1.2, accentOutlineColor: NSColor.white.withAlphaComponent(0.85),
         selectedFill: NSColor.white.withAlphaComponent(0.95), selectedInk: brandAccent, selectedDotInk: brandAccent.withAlphaComponent(0.92),
         menuPanelFill: NSColor(srgbRed: 0.973, green: 0.978, blue: 0.984, alpha: 1),
         menuUsesCards: false,
         menuTopInset: 8, menuRowPitch: 33,
-        menuTitleX: 16, menuTitleWidth: 220, menuTitleHeight: 20, menuTitleTopOffset: 0,
-        menuFirstRowTopOffset: 22, menuRowX: 8, menuRowWidthInset: 16, menuRowHeight: 31,
-        menuSectionSeparatorTopGap: 3, menuSectionSeparatorBottomGap: 9,
-        menuCardX: 9, menuCardWidthInset: 18, menuCardBottomPadding: 5, menuCardGap: 10,
-        menuCardCornerRadius: 9, menuCardStroke: NSColor(srgbRed: 0.906, green: 0.925, blue: 0.945, alpha: 1),
-        menuWarningRowHeight: 30, menuWarningRowStep: 32,
-        menuWarningCardTopOffset: 5, menuWarningSeparatorOffset: 2, menuWarningTopGap: 10
+        menuTitleX: 16, menuTitleWidth: 220, menuTitleTopOffset: 0,
+        menuFirstRowTopOffset: 22, menuRowX: 8, menuRowWidthInset: 16, menuRowHeight: 31
     )
 
     private static let stackTokens = ThemeTokens(
-        labeledButtonWidth: 66, labeledButtonHeight: 30, labeledButtonCornerRadius: 15, labeledSymbolPointSize: 13,
-        iconButtonWidth: 28, iconButtonHeight: 28, iconButtonCornerRadius: 12, iconSymbolPointSize: 13,
+        labeledButtonWidth: 66, labeledButtonHeight: 30, labeledButtonCornerRadius: 15,
+        iconButtonWidth: 28, iconButtonCornerRadius: 12, iconSymbolPointSize: 13,
         panelCornerRadius: 16, toolRowSpacing: 8, copyButtonShowsLabel: true, groupsToolsInPods: true,
-        podCornerRadius: 15, podFill: NSColor.white.withAlphaComponent(0.07), podInsetX: 4, podInsetY: 2, podSpacing: 2, podHeight: 32,
         accentFill: brandAccent, accentHoverFill: brandAccent.withAlphaComponent(0.95),
         accentOutlineWidth: 0, accentOutlineColor: nil,
         selectedFill: brandAccent, selectedInk: NSColor.white, selectedDotInk: NSColor.white.withAlphaComponent(0.92),
         menuPanelFill: NSColor(srgbRed: 0.955, green: 0.968, blue: 0.976, alpha: 1),
         menuUsesCards: true,
         menuTopInset: 66, menuRowPitch: 31,
-        menuTitleX: 20, menuTitleWidth: 200, menuTitleHeight: 20, menuTitleTopOffset: 5,
-        menuFirstRowTopOffset: 26, menuRowX: 14, menuRowWidthInset: 28, menuRowHeight: 29,
-        menuSectionSeparatorTopGap: 3, menuSectionSeparatorBottomGap: 9,
-        menuCardX: 9, menuCardWidthInset: 18, menuCardBottomPadding: 5, menuCardGap: 10,
-        menuCardCornerRadius: 9, menuCardStroke: NSColor(srgbRed: 0.906, green: 0.925, blue: 0.945, alpha: 1),
-        menuWarningRowHeight: 30, menuWarningRowStep: 32,
-        menuWarningCardTopOffset: 5, menuWarningSeparatorOffset: 2, menuWarningTopGap: 10
+        menuTitleX: 20, menuTitleWidth: 200, menuTitleTopOffset: 5,
+        menuFirstRowTopOffset: 26, menuRowX: 14, menuRowWidthInset: 28, menuRowHeight: 29
     )
 
     // MARK: - 覆盖层遮罩

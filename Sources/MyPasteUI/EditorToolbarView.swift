@@ -71,7 +71,7 @@ final class ToolbarButton: NSView {
         let tokens = UITheme.tokens(for: theme)
         let hasLabel = labelText != nil
         let width = hasLabel ? tokens.labeledButtonWidth : tokens.iconButtonWidth
-        let height = hasLabel ? tokens.labeledButtonHeight : tokens.iconButtonHeight
+        let height = hasLabel ? tokens.labeledButtonHeight : UITheme.iconButtonHeight
         self.buttonWidth = width
         self.buttonHeight = height
         super.init(frame: NSRect(x: 0, y: 0, width: width, height: height))
@@ -81,7 +81,7 @@ final class ToolbarButton: NSView {
         // 同时杜绝图像退化时 AppKit 画系统标题「格式」。
         self.image = Self.symbol(
             names: symbolNames,
-            pointSize: hasLabel ? tokens.labeledSymbolPointSize : tokens.iconSymbolPointSize,
+            pointSize: hasLabel ? UITheme.labeledSymbolPointSize : tokens.iconSymbolPointSize,
             weight: .medium
         )
         wantsLayer = true
@@ -705,24 +705,24 @@ private final class ToolbarSeparator: NSView {
 
 /// 方案 C 的分段胶囊舱：把一组工具按钮包在略亮的圆角底面里。
 private final class ToolbarPodView: NSView {
-    init(buttons: [NSView], tokens: UITheme.ThemeTokens) {
+    init(buttons: [NSView]) {
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = tokens.podCornerRadius
-        layer?.backgroundColor = tokens.podFill.cgColor
+        layer?.cornerRadius = UITheme.podCornerRadius
+        layer?.backgroundColor = UITheme.podFill.cgColor
         translatesAutoresizingMaskIntoConstraints = false
         let stack = NSStackView(views: buttons)
         stack.orientation = .horizontal
         stack.alignment = .centerY
-        stack.spacing = tokens.podSpacing
+        stack.spacing = UITheme.podSpacing
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: tokens.podInsetX),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -tokens.podInsetX),
-            stack.topAnchor.constraint(equalTo: topAnchor, constant: tokens.podInsetY),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -tokens.podInsetY),
-            heightAnchor.constraint(equalToConstant: tokens.podHeight),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: UITheme.podInsetX),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -UITheme.podInsetX),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: UITheme.podInsetY),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -UITheme.podInsetY),
+            heightAnchor.constraint(equalToConstant: UITheme.podHeight),
         ])
     }
 
@@ -996,17 +996,15 @@ public final class EditorToolbarView: NSView {
 
         if tokens.groupsToolsInPods {
             let pod1 = ToolbarPodView(
-                buttons: [toolButtons[.move]!, toolButtons[.rectangle]!, toolButtons[.ellipse]!, toolButtons[.arrow]!],
-                tokens: tokens
+                buttons: [toolButtons[.move]!, toolButtons[.rectangle]!, toolButtons[.ellipse]!, toolButtons[.arrow]!]
             )
             let pod2 = ToolbarPodView(
                 buttons: [
                     toolButtons[.pen]!, toolButtons[.marker]!, toolButtons[.text]!, toolButtons[.mosaic]!,
                     toolButtons[.blur]!, toolButtons[.number]!, toolButtons[.eraser]!,
-                ],
-                tokens: tokens
+                ]
             )
-            let pod3 = ToolbarPodView(buttons: [undoButton, redoButton], tokens: tokens)
+            let pod3 = ToolbarPodView(buttons: [undoButton, redoButton])
             row1.addArrangedSubview(pod1)
             row1.addArrangedSubview(pod2)
             row1.addArrangedSubview(pod3)

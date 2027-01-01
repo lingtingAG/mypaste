@@ -309,7 +309,7 @@ final class StatusMenuPanelView: NSView {
                     x: tokens.menuTitleX,
                     y: cardStart + tokens.menuTitleTopOffset,
                     width: tokens.menuTitleWidth,
-                    height: tokens.menuTitleHeight
+                    height: UITheme.menuTitleHeight
                 )))
                 var rowY = cardStart + tokens.menuFirstRowTopOffset
                 for item in section.items {
@@ -319,19 +319,19 @@ final class StatusMenuPanelView: NSView {
                         height: tokens.menuRowHeight, step: pitch
                     )
                 }
-                let cardBottom = rowY + tokens.menuCardBottomPadding
+                let cardBottom = rowY + UITheme.menuCardBottomPadding
                 cardFrames.append(CGRect(
-                    x: tokens.menuCardX, y: cardStart,
-                    width: Self.panelWidth - tokens.menuCardWidthInset,
+                    x: UITheme.menuCardX, y: cardStart,
+                    width: Self.panelWidth - UITheme.menuCardWidthInset,
                     height: cardBottom - cardStart
                 ))
-                y = cardBottom + tokens.menuCardGap
+                y = cardBottom + UITheme.menuCardGap
             } else {
                 sectionTitleFrames.append((section.title, CGRect(
                     x: tokens.menuTitleX,
                     y: y + tokens.menuTitleTopOffset,
                     width: tokens.menuTitleWidth,
-                    height: tokens.menuTitleHeight
+                    height: UITheme.menuTitleHeight
                 )))
                 y += tokens.menuFirstRowTopOffset
                 for item in section.items {
@@ -342,9 +342,9 @@ final class StatusMenuPanelView: NSView {
                     )
                 }
                 if sectionIndex < sections.count - 1 {
-                    y += tokens.menuSectionSeparatorTopGap
+                    y += UITheme.menuSectionSeparatorTopGap
                     separatorYValues.append(y)
-                    y += tokens.menuSectionSeparatorBottomGap
+                    y += UITheme.menuSectionSeparatorBottomGap
                 }
             }
         }
@@ -365,27 +365,27 @@ final class StatusMenuPanelView: NSView {
                 let cardStart = y
                 let nextRowY = appendItem(
                     warningItem,
-                    atY: cardStart + tokens.menuWarningCardTopOffset,
+                    atY: cardStart + UITheme.menuWarningCardTopOffset,
                     x: tokens.menuRowX,
                     width: Self.panelWidth - tokens.menuRowWidthInset,
-                    height: tokens.menuWarningRowHeight,
-                    step: tokens.menuWarningRowStep
+                    height: UITheme.menuWarningRowHeight,
+                    step: UITheme.menuWarningRowStep
                 )
-                let cardBottom = nextRowY + tokens.menuCardBottomPadding
+                let cardBottom = nextRowY + UITheme.menuCardBottomPadding
                 cardFrames.append(CGRect(
-                    x: tokens.menuCardX,
+                    x: UITheme.menuCardX,
                     y: cardStart,
-                    width: Self.panelWidth - tokens.menuCardWidthInset,
+                    width: Self.panelWidth - UITheme.menuCardWidthInset,
                     height: cardBottom - cardStart
                 ))
-                y = cardBottom + tokens.menuCardGap
+                y = cardBottom + UITheme.menuCardGap
             } else {
-                separatorYValues.append(y + tokens.menuWarningSeparatorOffset)
-                y += tokens.menuWarningTopGap
+                separatorYValues.append(y + UITheme.menuWarningSeparatorOffset)
+                y += UITheme.menuWarningTopGap
                 y = appendItem(
                     warningItem, atY: y, x: tokens.menuRowX,
                     width: Self.panelWidth - tokens.menuRowWidthInset,
-                    height: tokens.menuWarningRowHeight, step: tokens.menuWarningRowStep
+                    height: UITheme.menuWarningRowHeight, step: UITheme.menuWarningRowStep
                 )
             }
         }
@@ -483,12 +483,12 @@ final class StatusMenuPanelView: NSView {
         if tokens.menuUsesCards {
             drawStackHeader()
             NSColor.white.setFill()
-            tokens.menuCardStroke.setStroke()
+            UITheme.menuCardStroke.setStroke()
             for rect in cardFrames {
                 let path = NSBezierPath(
                     roundedRect: rect,
-                    xRadius: tokens.menuCardCornerRadius,
-                    yRadius: tokens.menuCardCornerRadius
+                    xRadius: UITheme.menuCardCornerRadius,
+                    yRadius: UITheme.menuCardCornerRadius
                 )
                 path.fill()
                 path.lineWidth = 1
