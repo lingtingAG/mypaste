@@ -1204,6 +1204,21 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(TextMetrics.clampedFontSize(42), 42)
     }
 
+    func testClickOutsideSelectionDefaultsToDisabledAndPersists() throws {
+        let suite = "com.mypaste.tests.clickOutside"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        XCTAssertFalse(
+            AppSettings(defaults: defaults).clickOutsideSelectionSelectsFullScreen,
+            "默认应关闭：已有选区时单击选区外不改动选区"
+        )
+
+        let settings = AppSettings(defaults: defaults)
+        settings.clickOutsideSelectionSelectsFullScreen = true
+        XCTAssertTrue(AppSettings(defaults: defaults).clickOutsideSelectionSelectsFullScreen)
+    }
+
     // MARK: - v1.1: secure writes, save formats, tool memory
 
     func testSecureFileWriterRestrictsFileAndDirectoryPermissions() throws {

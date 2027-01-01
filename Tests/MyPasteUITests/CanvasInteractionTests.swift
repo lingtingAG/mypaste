@@ -1124,6 +1124,30 @@ final class CanvasInteractionTests: XCTestCase {
         XCTAssertTrue(canvas.annotations.isEmpty)
     }
 
+    func testClickOutsideSelectionDoesNothingWhenOptionDisabled() throws {
+        let original = AppSettings.shared.clickOutsideSelectionSelectsFullScreen
+        defer { AppSettings.shared.clickOutsideSelectionSelectsFullScreen = original }
+        AppSettings.shared.clickOutsideSelectionSelectsFullScreen = false
+
+        drag(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 400, y: 300))
+        let selection = try XCTUnwrap(canvas.selection)
+
+        click(at: CGPoint(x: 500, y: 450))
+        XCTAssertEqual(canvas.selection, selection, "选项关闭时单击选区外不得改选区")
+        XCTAssertTrue(canvas.annotations.isEmpty)
+        XCTAssertEqual(canvas.undoStackCount, 0)
+    }
+
+    func testClickOutsideSelectionSelectsWholeScreenWhenOptionEnabled() {
+        let original = AppSettings.shared.clickOutsideSelectionSelectsFullScreen
+        defer { AppSettings.shared.clickOutsideSelectionSelectsFullScreen = original }
+        AppSettings.shared.clickOutsideSelectionSelectsFullScreen = true
+
+        drag(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 400, y: 300))
+        click(at: CGPoint(x: 500, y: 450))
+        XCTAssertEqual(canvas.selection, canvas.bounds, "开启后单击选区外应改为全屏")
+    }
+
     // MARK: - v1.4 回归：样式误改 / 位图重建 / 撤销选中 / 命中优先级
 
     func testStyleChangeInDrawingToolDoesNotModifyLastStroke() {

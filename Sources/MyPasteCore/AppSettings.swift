@@ -68,6 +68,7 @@ public final class AppSettings {
             Key.playSound: true,
             Key.showMagnifier: true,
             prefix + "autoSave": false,
+            prefix + "clickOutsideSelectionSelectsFullScreen": false,
             prefix + "historyLimit": 50,
             prefix + "historyDiskLimitMB": 500,
             Key.toolLineWidth: 4.0,
@@ -121,6 +122,12 @@ public final class AppSettings {
     public var autoSave: Bool {
         get { defaults.bool(forKey: prefix + "autoSave") }
         set { set(newValue, key: "autoSave") }
+    }
+
+    /// 已有选区时单击选区外是否改成全屏。默认关闭：单击选区外不改动选区，拖拽仍然可以重选。
+    public var clickOutsideSelectionSelectsFullScreen: Bool {
+        get { defaults.bool(forKey: prefix + "clickOutsideSelectionSelectsFullScreen") }
+        set { set(newValue, key: "clickOutsideSelectionSelectsFullScreen") }
     }
 
     public var historyLimit: Int {

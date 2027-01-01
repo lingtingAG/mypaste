@@ -101,6 +101,11 @@ extension SelectionCanvasView {
                 showToast(Self.cannotChangeSelectionMessage)
                 return
             }
+            if !AppSettings.shared.clickOutsideSelectionSelectsFullScreen {
+                // 选项关闭：按下先只记位置，单击全程无反应；拖过阈值才在 mouseDragged 里重选
+                dragState = .pendingOutsidePress(start: point)
+                return
+            }
             resetSelection()
             pendingWindowSelection = nil
             dragState = .creating(start: point)
@@ -163,6 +168,21 @@ extension SelectionCanvasView {
             selection = new
             hoveredWindow = nil
             invalidateSelectionChange(old: old, new: new, oldCursor: previousCursor, newCursor: point)
+
+        case let .pendingOutsidePress(start):
+            // 拖过阈值才算「选区外重选」：此时才丢旧选区，与首次拖选同一条路径
+            guard hypot(point.x - start.x, point.y - start.y) >= 3 else { break }
+            resetSelection()
+            pendingWindowSelection = nil
+            hoveredWindow = nil
+            dragState = .creating(start: start)
+            var end = point
+            if shift {
+                end = Geometry.constrainedEnd(from: start, to: end, square: true, angleSnap: false)
+            }
+            let new = Geometry.selectionRect(from: start, to: end, in: bounds)
+            selection = new
+            invalidateSelectionChange(old: nil, new: new, oldCursor: previousCursor, newCursor: point)
 
         case let .moving(start, initial):
             let delta = CGPoint(x: point.x - start.x, y: point.y - start.y)
@@ -299,6 +319,10 @@ extension SelectionCanvasView {
 
         case .drawing:
             finishCurrentAnnotation()
+
+        case .pendingOutsidePress:
+            // 单击选区外且选项关闭：不改选区
+            break
 
         case .none:
             break

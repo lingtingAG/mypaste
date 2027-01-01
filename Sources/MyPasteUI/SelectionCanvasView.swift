@@ -21,6 +21,8 @@ public struct SnapshotTextEditing {
 enum CanvasDragState {
     case none
     case creating(start: CGPoint)
+    /// 已有选区且「单击选区外改为全屏」关闭时在选区外按下：位移超过阈值才转成重选，单击全程无反应
+    case pendingOutsidePress(start: CGPoint)
     case moving(start: CGPoint, initial: CGRect)
     case resizing(handle: ResizeHandle, initial: CGRect)
     case drawing(start: CGPoint)

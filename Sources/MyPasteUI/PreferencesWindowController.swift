@@ -1309,6 +1309,9 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         let autoSave = makeSwitch(state: settings.autoSave) { [weak self] isOn in
             self?.settings.autoSave = isOn
         }
+        let clickOutside = makeSwitch(state: settings.clickOutsideSelectionSelectsFullScreen) { [weak self] isOn in
+            self?.settings.clickOutsideSelectionSelectsFullScreen = isOn
+        }
         soundSwitch = sound
         magnifierSwitch = magnifier
         autoSaveSwitch = autoSave
@@ -1405,6 +1408,7 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         captureCard.addRow(makeRow(title: "复制后播放声音", control: sound))
         captureCard.addRow(makeRow(title: "显示放大镜与像素取色", control: magnifier))
         captureCard.addRow(makeRow(title: "截图倒计时", control: delayPopup))
+        captureCard.addRow(makeRow(title: "已有选区时单击选区外改为全屏", control: clickOutside))
 
         let mosaicCard = SettingsCardView()
         mosaicCard.addRow(makeRow(title: "马赛克默认模式", control: mosaicModePopup))
