@@ -696,17 +696,22 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
 
     @objc private func showAbout() {
         NSApp.activate()
+        // 标准面板的图标、名称、版本都居中，credits 默认左对齐会贴着窗口左缘；这里统一居中
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        paragraph.paragraphSpacing = 4
         let credits = NSAttributedString(
-            string: "原生 macOS 截图与贴图工具\n按 \(settings.captureShortcut.displayString) 截图 · 按 \(settings.pinShortcut.displayString) 贴图\n\nScreenCaptureKit · AppKit · 本地处理",
+            string: "原生 macOS 截图与贴图工具\n按 \(settings.captureShortcut.displayString) 截图 · 按 \(settings.pinShortcut.displayString) 贴图\nScreenCaptureKit · AppKit · 本地处理",
             attributes: [
                 .font: NSFont.systemFont(ofSize: 11),
                 .foregroundColor: NSColor.secondaryLabelColor,
+                .paragraphStyle: paragraph,
             ]
         )
         NSApp.orderFrontStandardAboutPanel(options: [
             .applicationName: "MyPaste",
             .applicationVersion: AppVersion.marketing,
-            .version: "Build \(AppVersion.build)",
+            .version: AppVersion.build,
             .credits: credits,
         ])
     }
