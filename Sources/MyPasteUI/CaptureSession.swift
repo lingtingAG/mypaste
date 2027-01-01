@@ -131,6 +131,8 @@ public final class CaptureSession {
     private var isClosed = false
     private var savePanel: NSSavePanel?
     private let exportGeneration: ExportGeneration
+    /// 取字交付前用来确认剪贴板没被外部写入动过
+    private let pasteboardChangeCount: () -> Int
     /// 测试用：后台合成前额外等待，验证旧结果会被更新的导出丢弃
     static var testingComposeDelay: TimeInterval = 0
 
@@ -138,12 +140,14 @@ public final class CaptureSession {
         capturedScreens: [CapturedScreen],
         mode: CaptureInteractionMode,
         callbacks: Callbacks,
-        exportGeneration: ExportGeneration = .shared
+        exportGeneration: ExportGeneration = .shared,
+        pasteboardChangeCount: @escaping () -> Int = { NSPasteboard.general.changeCount }
     ) {
         self.capturedScreens = capturedScreens
         self.mode = mode
         self.callbacks = callbacks
         self.exportGeneration = exportGeneration
+        self.pasteboardChangeCount = pasteboardChangeCount
     }
 
     /// 测试用：不经过 start() 也能验证多画布之间的鼠标移动事件切换
@@ -288,6 +292,8 @@ public final class CaptureSession {
         // 与复制共用剪贴板代次：更新的写入会让在途识别结果作废
         let token = exportGeneration.next()
         let generation = exportGeneration
+        // 冷启动识别可达数十秒：期间用户自己复制的内容不能被回写覆盖
+        let changeCountAtStart = pasteboardChangeCount()
         // 常驻提示按 token 认领：首次识别要编译模型（实测 27s），定时消失会让界面看着像卡死
         canvas.showToast("正在识别文字…", duration: nil, owner: token)
         Self.composeQueue.async { [weak canvas] in
@@ -310,8 +316,10 @@ public final class CaptureSession {
             TextExtraction.recognize(image) { result in
                 // 每条终止路径都撤自己的提示（含过期）：按 token 认领，撤不掉更新的那次取字的
                 canvas?.dismissToast(owner: token)
-                // 会话已结束（用户按了 Esc）或已被更新的写入取代：不写剪贴板
-                guard !self.isClosed, generation.isCurrent(token) else { return }
+                // 会话已结束（用户按了 Esc）、已被更新的写入取代、或剪贴板被外部改过：都不写剪贴板
+                guard !self.isClosed,
+                      generation.isCurrent(token),
+                      self.pasteboardChangeCount() == changeCountAtStart else { return }
                 self.callbacks.onTextRecognized(result)
             }
         }

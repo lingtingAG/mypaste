@@ -105,9 +105,15 @@ private final class CountdownPanel: NSPanel {
 
 /// 倒计时存活期间把裸 Esc 注册为 Carbon 全局热键：不需要辅助功能/输入监控权限，也不激活本应用抢焦点。
 /// 独立 signature + 高位 id，并在回调里同时核对，避免与主菜单全局快捷键处理器串键。
-private final class CountdownEscapeHotkey {
-    private static let signature: OSType = 0x4D_50_45_53
-    private static let hotKeyID: UInt32 = 0x4D50_4553
+final class CountdownEscapeHotkey {
+    static let signature: OSType = 0x4D_50_45_53
+    static let hotKeyID: UInt32 = 0x4D50_4553
+
+    /// 只认领自己的热键 id。别人的事件必须交还（eventNotHandledErr），
+    /// 否则 Carbon 会把同目标上的其余处理器（主热键中心）当成已处理而不再派发。
+    static func owns(_ keyID: EventHotKeyID) -> Bool {
+        keyID.signature == signature && keyID.id == hotKeyID
+    }
 
     private let onEscape: () -> Void
     private var hotKeyRef: EventHotKeyRef? = nil
@@ -130,8 +136,7 @@ private final class CountdownEscapeHotkey {
                     nil,
                     &keyID
                 )
-                guard keyID.signature == CountdownEscapeHotkey.signature,
-                      keyID.id == CountdownEscapeHotkey.hotKeyID else { return noErr }
+                guard CountdownEscapeHotkey.owns(keyID) else { return OSStatus(eventNotHandledErr) }
                 Unmanaged<CountdownEscapeHotkey>.fromOpaque(userData).takeUnretainedValue().onEscape()
                 return noErr
             },

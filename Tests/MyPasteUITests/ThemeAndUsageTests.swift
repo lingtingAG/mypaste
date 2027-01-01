@@ -887,4 +887,50 @@ final class ThemeAndUsageTests: XCTestCase {
         XCTAssertEqual(canvas.annotations.last?.lineWidth ?? -1, 4, accuracy: 0.01)
         XCTAssertEqual(settings.toolLineWidth, 4, accuracy: 0.01)
     }
+
+    func testSelectedMosaicLineWidthChangeRequestsRedraw() throws {
+        let settings = AppSettings.shared
+        let originalMosaicWidth = settings.mosaicLineWidth
+        let originalLastTool = settings.lastTool
+        defer {
+            settings.mosaicLineWidth = originalMosaicWidth
+            settings.lastTool = originalLastTool
+        }
+
+        let space = CGColorSpace(name: CGColorSpace.sRGB)!
+        let context = try XCTUnwrap(BitmapContext.make(width: 800, height: 600, colorSpace: space))
+        context.setFillColor(NSColor.white.cgColor)
+        context.fill(CGRect(x: 0, y: 0, width: 800, height: 600))
+        let screen = CapturedScreen(
+            screen: NSScreen.main ?? NSScreen.screens[0],
+            image: try XCTUnwrap(context.makeImage()),
+            scale: 1
+        )
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let canvas = SelectionCanvasView(captured: screen, mode: .edit)
+        canvas.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+        window.contentView = canvas
+        defer { window.close() }
+
+        canvas.selection = CGRect(x: 80, y: 80, width: 360, height: 260)
+        let mosaic = Annotation(
+            kind: .mosaic(points: [CGPoint(x: 20, y: 20), CGPoint(x: 60, y: 30)]),
+            lineWidth: 8,
+            mosaicMode: .doodle
+        )
+        canvas.annotations = [mosaic]
+        canvas.tool = .move
+        canvas.selectedAnnotationID = mosaic.id
+
+        canvas.needsDisplay = false
+        canvas.applyMosaicLineWidth(12)
+        XCTAssertEqual(canvas.annotations[0].lineWidth, 12, accuracy: 0.01)
+        XCTAssertTrue(canvas.needsDisplay, "选中马赛克换笔刷档位后必须请求重绘，否则画布停在旧粗细")
+    }
 }

@@ -70,9 +70,21 @@ xattr -cr "$STAGE" 2>/dev/null || true
 codesign --force --sign - --identifier com.mypaste.app "$STAGE" >/dev/null
 codesign --verify --strict "$STAGE"
 
-# 全部校验通过后才替换旧产物
-rm -rf "$APP"
-mv "$STAGE" "$APP"
+# 全部校验通过后才替换旧产物：先挪走旧包，再换上新包；
+# 任一步失败都恢复旧包，避免新旧同时消失
+BACKUP="$ROOT/build/.MyPaste.app.backup"
+rm -rf "$BACKUP"
+if [ -d "$APP" ]; then
+    mv "$APP" "$BACKUP"
+fi
+if ! mv "$STAGE" "$APP"; then
+    if [ -d "$BACKUP" ]; then
+        mv "$BACKUP" "$APP" || true
+    fi
+    echo "Failed to replace $APP; previous build restored" >&2
+    exit 1
+fi
+rm -rf "$BACKUP"
 trap - EXIT
 
 echo "Built: $APP"

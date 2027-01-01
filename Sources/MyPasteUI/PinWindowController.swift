@@ -313,8 +313,9 @@ final class PinContentView: NSView {
             let verticalDelta: CGFloat = (corner == .topLeft || corner == .topRight) ? dy * aspect : -dy * aspect
             let useHorizontal = abs(horizontalDelta) >= abs(verticalDelta)
             let targetWidth = initialFrame.width + (useHorizontal ? horizontalDelta : verticalDelta)
-            let newWidth = min(max(40, targetWidth), pinMaxWidth)
-            let newHeight = newWidth / aspect
+            let size = clampedResizeSize(width: targetWidth, aspect: aspect)
+            let newWidth = size.width
+            let newHeight = size.height
 
             var origin = initialFrame.origin
             switch corner {
@@ -359,13 +360,18 @@ final class PinContentView: NSView {
         let anchorX = (mouse.x - frame.minX) / max(1, frame.width)
         let anchorY = (mouse.y - frame.minY) / max(1, frame.height)
         let aspect = max(0.05, frame.width / max(1, frame.height))
-        let newWidth = min(max(40, frame.width * factor), pinMaxWidth)
-        let newHeight = newWidth / aspect
+        let size = clampedResizeSize(width: frame.width * factor, aspect: aspect)
         let origin = CGPoint(
-            x: mouse.x - anchorX * newWidth,
-            y: mouse.y - anchorY * newHeight
+            x: mouse.x - anchorX * size.width,
+            y: mouse.y - anchorY * size.height
         )
-        setInteractiveFrame(CGRect(x: origin.x, y: origin.y, width: newWidth, height: newHeight))
+        setInteractiveFrame(CGRect(x: origin.x, y: origin.y, width: size.width, height: size.height))
+    }
+
+    /// 拖角缩放与滚轮缩放共用的钳位：宽度限制在 [40, pinMaxWidth]，高度按当前宽高比推导。
+    private func clampedResizeSize(width: CGFloat, aspect: CGFloat) -> CGSize {
+        let newWidth = min(max(40, width), pinMaxWidth)
+        return CGSize(width: newWidth, height: newWidth / aspect)
     }
 
     override func rightMouseDown(with event: NSEvent) {
@@ -801,6 +807,10 @@ public final class PinWindowController: NSWindowController, NSWindowDelegate {
 
     func attachOriginalFile(_ url: URL) {
         content.backing.attachOriginalFile(url)
+    }
+
+    func discardPlannedFile(_ url: URL) {
+        content.backing.discardPlannedFile(url)
     }
 
     func withOriginalImage(_ body: @escaping (CGImage?) -> Void) {

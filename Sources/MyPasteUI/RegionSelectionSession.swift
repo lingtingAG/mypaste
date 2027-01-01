@@ -12,6 +12,8 @@ final class RegionSelectionSession: RegionSelecting {
     private var windows: [OverlayWindow] = []
     private var resignObserver: NSObjectProtocol?
     private var closedExternally = false
+    /// 覆盖层出现前的活跃应用：结束时把焦点还回去，和 CaptureSession 同一约定
+    private var previousApplication: NSRunningApplication?
 
     init(service: ScreenCaptureProviding = ScreenCaptureService()) {
         self.service = service
@@ -94,6 +96,7 @@ final class RegionSelectionSession: RegionSelecting {
             createdViews.append(view)
         }
 
+        previousApplication = NSWorkspace.shared.frontmostApplication
         NSApp.activate()
         for window in windows {
             window.alphaValue = 1
@@ -136,6 +139,11 @@ final class RegionSelectionSession: RegionSelecting {
         }
         windows.removeAll()
         NSCursor.arrow.set()
+        if let previousApplication,
+           previousApplication.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+            NSApp.yieldActivation(to: previousApplication)
+        }
+        previousApplication = nil
     }
 }
 
@@ -152,6 +160,7 @@ class RegionSelectionView: NSView {
     private let windowProvider: (CGPoint) -> DetectedWindow?
     private var hoveredWindow: DetectedWindow?
     private var cursorPoint: CGPoint?
+    private var trackingAreaRef: NSTrackingArea?
 
     private enum DragState {
         case none
@@ -423,6 +432,17 @@ class RegionSelectionView: NSView {
             }
         }
         context.restoreGState()
+    }
+
+    /// 鼠标进入本屏就接管为 key window：多屏覆盖时只有 key window 收得到 mouseMoved，
+    /// 没有追踪区域时拿着指针移到别的屏上永远无法切过去。
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingAreaRef { removeTrackingArea(trackingAreaRef) }
+        trackingAreaRef = HoverTracking.install(
+            on: self,
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect]
+        )
     }
 
     override func mouseEntered(with event: NSEvent) {

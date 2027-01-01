@@ -123,6 +123,13 @@ final class PinImageBacking {
         originalImage = nil
     }
 
+    /// 贴图文件没写成：撤掉尚未落盘的文件意向。贴图仍可显示，但不再被清单引用，
+    /// 否则它会一直被算作「未保存文件」，退出误报、下次启动误报缺失。
+    func discardPlannedFile(_ url: URL) {
+        if plannedFileURL == url { plannedFileURL = nil }
+        if originalFileURL == url { originalFileURL = nil }
+    }
+
     /// 作废所有在途重建并释放显示位图。
     func releaseDisplay() {
         displayRequestID &+= 1

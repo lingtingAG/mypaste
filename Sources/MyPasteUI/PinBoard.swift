@@ -27,6 +27,10 @@ public final class PinBoard {
     /// 测试用：清单实际写盘次数（内容未变的重复保存不计入）。
     private(set) var persistWriteCount = 0
     private var lastPersistedRecords: [PersistedPin]?
+    /// 最近一次已请求写入的目标（含在途异步写）；最近一次请求写入失败时置 nil 强制下次重试。
+    private var lastRequestedRecords: [PersistedPin]?
+    private var persistSequence: UInt64 = 0
+    private var lastPersistedSequence: UInt64 = 0
 
     public init(store: PinStore = .shared) {
         self.store = store
@@ -97,6 +101,18 @@ public final class PinBoard {
         writePlannedFile(for: pin, plan: plan)
     }
 
+    /// 贴图原图还没落盘就失败了：撤掉文件计划并更新清单。
+    /// 贴图退化为仅本次运行有效，不再被当作「有文件未保存」。
+    func abandonPendingFile(for pin: PinWindowController) {
+        guard let plan = pendingPlans.removeValue(forKey: pin.persistenceID) else { return }
+        abandonPlannedFile(for: pin, url: plan.url)
+    }
+
+    private func abandonPlannedFile(for pin: PinWindowController, url: URL) {
+        pin.discardPlannedFile(url)
+        persistNow()
+    }
+
     public func restoreAll() {
         let load = store.loadManifest()
         switch load {
@@ -149,7 +165,7 @@ public final class PinBoard {
         guard !isPersistingSuppressed else { return }
         persistWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
-            self?.persistNow()
+            self?.persistSoon()
         }
         persistWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + persistDebounce, execute: work)
@@ -165,14 +181,14 @@ public final class PinBoard {
         for pin in pins {
             pin.showWindowIfHidden()
         }
-        persistNow()
+        persistSoon()
     }
 
     public func hideAll() {
         for pin in pins {
             pin.orderOut()
         }
-        persistNow()
+        persistSoon()
     }
 
     public func closeAll() {
@@ -182,7 +198,7 @@ public final class PinBoard {
             pin.closePin()
         }
         isPersistingSuppressed = wasSuppressed
-        persistNow()
+        persistSoon()
     }
 
     /// 恢复贴图，返回「原图文件已缺失」的记录数
@@ -278,7 +294,8 @@ public final class PinBoard {
                 writePlannedFile(for: controller, plan: plan)
             }
         }
-        // 清单先写：贴图文件内容随后落盘，中途退出也不会丢记录
+        // 清单先写：贴图文件内容随后落盘，中途退出也不会丢记录。
+        // 建贴图一次一次发生，保持同步写；高频的几何回写才走 persistSoon。
         persistNow()
     }
 
@@ -383,7 +400,7 @@ public final class PinBoard {
                     }
                     if let pin, self.pins.contains(where: { $0.persistenceID == pinID && $0 === pin }) {
                         pin.attachOriginalFile(url)
-                        self.persistNow()
+                        self.persistSoon()
                     } else {
                         // 贴图已经关掉：文件不能留在贴图目录里
                         _ = store.deleteFile(at: url)
@@ -393,6 +410,9 @@ public final class PinBoard {
                 NSLog("MyPaste pin adopt failed: %@", error.localizedDescription)
                 DispatchQueue.main.async {
                     ConfirmedWriteTracker.shared.end(failed: true)
+                    if let self, let pin, self.pins.contains(where: { $0.persistenceID == pinID && $0 === pin }) {
+                        self.abandonPlannedFile(for: pin, url: plan.url)
+                    }
                     AppNotice.show(
                         title: "贴图文件保存失败",
                         detail: "当前窗口仍可使用，但退出后可能无法恢复。",
@@ -421,7 +441,7 @@ public final class PinBoard {
         }
         switch outcome {
         case .deleted, .none:
-            persistNow()
+            persistSoon()
         case .deferred:
             protectedURLs.insert(url)
             // 在途复制 / 保存还没结束：强持有贴图，否则它先析构后删除永远不执行
@@ -435,12 +455,12 @@ public final class PinBoard {
                 if !succeeded {
                     self.rememberUndeleted(leftover)
                 }
-                self.persistNow()
+                self.persistSoon()
             }
-            persistNow()
+            persistSoon()
         case .failed:
             rememberUndeleted(persistedRecord(for: pin, fileURL: url, hidden: true))
-            persistNow()
+            persistSoon()
         }
     }
 
@@ -464,12 +484,8 @@ public final class PinBoard {
         )
     }
 
-    /// 写回清单。返回是否真的写成功：文案要据此说明记录是否已从清单移除。
-    @discardableResult
-    private func persistNow(verifyManifest: Bool = false) -> Bool {
-        persistWork?.cancel()
-        persistWork = nil
-        guard !isPersistingSuppressed else { return false }
+    /// 当前应落盘的清单内容：贴图记录 + 未删净 / 未恢复的遗留记录。
+    private func currentPersistRecords() -> [PersistedPin] {
         var records: [PersistedPin] = pins.compactMap { pin in
             guard let window = pin.window, let fileURL = pin.plannedFileURL ?? pin.ownedFileURL else { return nil }
             return persistedRecord(for: pin, fileURL: fileURL, hidden: !window.isVisible)
@@ -478,24 +494,80 @@ public final class PinBoard {
         for leftover in undeletedRecords + unrestoredRecords where seenIDs.insert(leftover.id).inserted {
             records.append(leftover)
         }
-        if records == lastPersistedRecords {
-            // 高频回填可直接去重；显式保存（尤其退出）必须确认磁盘清单仍可用。
+        return records
+    }
+
+    /// 高频回写的后台落盘：主线程只组清单和去重，磁盘校验、编码与写入都在 store 的串行队列里，
+    /// 不再卡住拖动 / 缩放停止后的主线程。需要确定结果的路径（退出、恢复提示）仍走 persistNow。
+    func persistSoon() {
+        guard !isPersistingSuppressed else { return }
+        persistWork?.cancel()
+        persistWork = nil
+        let records = currentPersistRecords()
+        // 去重对齐最近一次已请求写入的目标，不能拿尚未完成回调的旧落盘记录跳过重写。
+        if records == lastRequestedRecords { return }
+        persistSequence &+= 1
+        let sequence = persistSequence
+        lastRequestedRecords = records
+        store.saveRecordsAsync(records) { [weak self] error in
+            guard let self else { return }
+            if let error {
+                NSLog("MyPaste pin manifest save failed: %@", error.localizedDescription)
+                self.notifyPersistFailure()
+                if sequence == self.persistSequence {
+                    self.lastRequestedRecords = nil
+                }
+            } else {
+                // 只让更新的落盘推进已完成记录，过期回调不得回滚去重基准。
+                if sequence > self.lastPersistedSequence {
+                    self.lastPersistedSequence = sequence
+                    self.lastPersistedRecords = records
+                }
+                self.persistWriteCount += 1
+            }
+        }
+    }
+
+    /// 写回清单。返回是否真的写成功：文案要据此说明记录是否已从清单移除。
+    @discardableResult
+    private func persistNow(verifyManifest: Bool = false) -> Bool {
+        persistWork?.cancel()
+        persistWork = nil
+        guard !isPersistingSuppressed else { return false }
+        let records = currentPersistRecords()
+        if records == lastPersistedRecords, records == lastRequestedRecords {
+            // 高频回填可直接去重；显式保存（尤其退出）必须确认磁盘清单与当前记录一致。
             guard verifyManifest else { return true }
             switch store.loadManifest() {
-            case .success: return true
-            case .missing: break
+            case .success(let saved):
+                // loadManifest 会回填 fileURL，而 currentPersistRecords 不含它；只比对落盘字段。
+                let persisted = saved.map { record -> PersistedPin in
+                    var copy = record
+                    copy.fileURL = nil
+                    return copy
+                }
+                if persisted == records { return true }
+            case .missing:
+                break
             case .corrupted, .partial:
                 notifyPersistFailure()
                 return false
             }
         }
+        persistSequence &+= 1
+        let sequence = persistSequence
         do {
             // saveRecords 内部在同一串行队列中重新校验清单完整性，无需先单独读盘一次
             try store.saveRecords(records)
+            lastPersistedSequence = sequence
             lastPersistedRecords = records
+            lastRequestedRecords = records
             persistWriteCount += 1
             return true
         } catch {
+            if sequence == persistSequence {
+                lastRequestedRecords = nil
+            }
             notifyPersistFailure()
             return false
         }

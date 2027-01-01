@@ -165,7 +165,8 @@ public final class CaptureController {
     }
 
     func makeSession(screens: [CapturedScreen], mode: CaptureInteractionMode) -> CaptureSession {
-        CaptureSession(
+        let pasteboard = environment.pasteboard
+        return CaptureSession(
             capturedScreens: screens,
             mode: mode,
             callbacks: CaptureSession.Callbacks(
@@ -218,7 +219,8 @@ public final class CaptureController {
                     self?.session = nil
                 }
             ),
-            exportGeneration: exportGeneration
+            exportGeneration: exportGeneration,
+            pasteboardChangeCount: { pasteboard.changeCount }
         )
     }
 
@@ -296,6 +298,7 @@ public final class CaptureController {
             guard let png = ImageExporter.pngData(image) else {
                 DispatchQueue.main.async {
                     ConfirmedWriteTracker.shared.end(failed: true)
+                    if let pin { self.pinBoard?.abandonPendingFile(for: pin) }
                     self.presentArchiveError(ImageExporter.ExportError.encodingFailed)
                 }
                 return
@@ -336,28 +339,65 @@ public final class CaptureController {
         let image = result.image
         // 保存路径已写盘的 PNG 直接复用：整图二次编码在 5K 屏上约 0.4~1.5s
         let reusablePNG = result.reusablePNGData
+        // 历史写入与自动保存都在后台：退出前必须等它们落地，否则复制后立刻退出会丢文件
+        ConfirmedWriteTracker.shared.begin()
         DispatchQueue.global(qos: .utility).async { [weak self] in
             // PNG 只编码一次，历史记录与自动保存复用同一份数据
             guard let png = reusablePNG ?? (encoder ?? SharedPNGEncoder(image: image)).pngData() else {
                 DispatchQueue.main.async {
+                    ConfirmedWriteTracker.shared.end(failed: true)
                     self?.presentArchiveError(ImageExporter.ExportError.encodingFailed)
                 }
                 return
             }
             // PNG 自动保存可复用历史原图（clone / 硬链接），其余格式仍需按格式编码
             let reuseHistoryFile = shouldAutoSave && format == .png
+            let autoSaveError: Error?
+            if shouldAutoSave, !reuseHistoryFile {
+                do {
+                    let data: Data
+                    if format == .png {
+                        data = png
+                    } else {
+                        guard let encoded = ImageExporter.data(
+                            for: image,
+                            fileExtension: format.fileExtension,
+                            jpegQuality: jpegQuality
+                        ) else {
+                            throw ImageExporter.ExportError.encodingFailed
+                        }
+                        data = encoded
+                    }
+                    try SecureFileWriter.write(data, to: url)
+                    autoSaveError = nil
+                } catch {
+                    autoSaveError = error
+                }
+            } else {
+                autoSaveError = nil
+            }
             historyStore.record(
                 image,
                 pngData: png,
                 completion: { entry in
-                    guard reuseHistoryFile else { return }
+                    if let autoSaveError {
+                        DispatchQueue.main.async { self?.presentArchiveError(autoSaveError) }
+                    }
+                    guard reuseHistoryFile else {
+                        ConfirmedWriteTracker.shared.end(failed: autoSaveError != nil)
+                        return
+                    }
                     // completion 在主线程，文件操作必须再派回后台；
                     // 历史写入失败时 entry == nil，copy 会退回普通写，自动保存不受牵连
                     DispatchQueue.global(qos: .utility).async {
                         do {
                             try SpaceSavingWriter.copy(from: entry?.url, to: url, fallbackData: png)
+                            DispatchQueue.main.async { ConfirmedWriteTracker.shared.end() }
                         } catch {
-                            DispatchQueue.main.async { self?.presentArchiveError(error) }
+                            DispatchQueue.main.async {
+                                ConfirmedWriteTracker.shared.end(failed: true)
+                                self?.presentArchiveError(error)
+                            }
                         }
                     }
                 },
@@ -384,27 +424,6 @@ public final class CaptureController {
                     }
                 }
             )
-            guard shouldAutoSave, !reuseHistoryFile else { return }
-            do {
-                let data: Data
-                if format == .png {
-                    data = png
-                } else {
-                    guard let encoded = ImageExporter.data(
-                        for: image,
-                        fileExtension: format.fileExtension,
-                        jpegQuality: jpegQuality
-                    ) else {
-                        throw ImageExporter.ExportError.encodingFailed
-                    }
-                    data = encoded
-                }
-                try SecureFileWriter.write(data, to: url)
-            } catch {
-                DispatchQueue.main.async {
-                    self?.presentArchiveError(error)
-                }
-            }
         }
     }
 

@@ -52,10 +52,16 @@ final class StatusMenuRowView: NSView {
     private let isStatus: Bool
     var isExpanded: Bool = false
     var isHighlighted = false {
-        didSet { needsDisplay = true }
+        didSet {
+            guard isHighlighted != oldValue else { return }
+            needsDisplay = true
+        }
     }
     var isHovered = false {
-        didSet { needsDisplay = true }
+        didSet {
+            guard isHovered != oldValue else { return }
+            needsDisplay = true
+        }
     }
     var onClick: ((StatusMenuItemModel) -> Void)?
     private var trackingAreaRef: NSTrackingArea?

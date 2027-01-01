@@ -4,8 +4,8 @@
 Rules:
 1. `NSTrackingArea(` may only appear in Sources/MyPasteUI/UITheme.swift
    (use `HoverTracking.install(on:)`).
-2. A `CGContext(` whose next line is `data: nil,` may only appear in
-   Sources/MyPasteCore/BitmapContext.swift (use `BitmapContext.make(...)`).
+2. `CGContext(` may only appear in Sources/MyPasteCore/BitmapContext.swift
+   (use `BitmapContext.make(...)`; any buffer ownership is an overload there).
 3. Sources/MyPasteUI/EditorToolbarView.swift and
    Sources/MyPasteUI/StatusMenuPanel.swift must not build colours or corner
    radii by hand: `NSColor(`, `withAlphaComponent`, `calibratedWhite`,
@@ -27,7 +27,6 @@ CONTEXT_OWNER = os.path.join("Sources", "MyPasteCore", "BitmapContext.swift")
 
 TRACKING = re.compile(r"\bNSTrackingArea\(")
 CONTEXT_OPEN = re.compile(r"\bCGContext\(")
-DATA_NIL = re.compile(r"^\s*data:\s*nil,")
 
 # 主题外观必须走 UITheme 令牌的文件
 APPEARANCE_FILES = {
@@ -63,12 +62,7 @@ for base, _, names in os.walk(SOURCES):
             if TRACKING.search(line) and relative != TRACKING_OWNER:
                 findings.append((relative, index + 1, "NSTrackingArea( 应改用 HoverTracking.install(on:)"))
             if CONTEXT_OPEN.search(line) and relative != CONTEXT_OWNER:
-                for follow in lines[index + 1:index + 3]:
-                    if not follow.strip():
-                        continue
-                    if DATA_NIL.match(follow):
-                        findings.append((relative, index + 1, "CGContext(data: nil, …) 应改用 BitmapContext.make(...)"))
-                    break
+                findings.append((relative, index + 1, "CGContext( 应改用 BitmapContext.make(...)"))
             if relative in APPEARANCE_FILES:
                 stripped = "".join(line.split())
                 for pattern, message in APPEARANCE_BANS:

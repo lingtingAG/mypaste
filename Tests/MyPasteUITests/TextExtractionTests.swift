@@ -154,6 +154,33 @@ final class TextExtractionTests: XCTestCase {
         XCTAssertEqual(text, "更新的写入")
     }
 
+    /// 识别在途时用户自己复制了别的内容：结果回来也不得覆盖剪贴板
+    func testExternalClipboardWriteDuringRecognitionIsNotOverwritten() throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        PasteboardWriter.writeText("识别前的内容", to: board)
+        try prepareCanvas(lines: ["ALPHA 外部写入应先赢"])
+        CaptureSession.testingComposeDelay = 0.25
+
+        var delivered = 0
+        let session = makeSession(board: board) { _ in delivered += 1 }
+        withExtendedLifetime(session) {
+            canvas.requestSelectWholeScreen()
+            canvas.requestExtractText()
+            XCTAssertEqual(delivered, 0, "识别应仍在后台")
+
+            // 用户手动复制了别的文本：外部写入，不推进导出代次
+            PasteboardWriter.writeText("用户手动复制", to: board)
+            waitUntil("过时识别结束") { canvas.currentToastText == nil }
+        }
+
+        XCTAssertEqual(delivered, 0, "剪贴板被外部改过后识别结果不得交付")
+        guard case let .text(text)? = PasteboardReader.read(from: board) else {
+            return XCTFail("剪贴板应仍是用户手动复制的内容")
+        }
+        XCTAssertEqual(text, "用户手动复制")
+    }
+
     /// 冷启动可达 27s：进行中提示必须常驻到结果到达，不能 1.5s 就消失
     func testProgressToastPersistsUntilResultArrives() throws {
         let board = NSPasteboard.withUniqueName()
@@ -362,7 +389,8 @@ final class TextExtractionTests: XCTestCase {
                 },
                 onClosed: {}
             ),
-            exportGeneration: generation
+            exportGeneration: generation,
+            pasteboardChangeCount: { board.changeCount }
         )
         canvas.session = session
         return session

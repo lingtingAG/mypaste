@@ -91,14 +91,12 @@ public final class PixelSampler {
         if let context { return context }
         guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
         let raw = UnsafeMutableRawPointer.allocate(byteCount: 4, alignment: 4)
-        guard let created = CGContext(
-            data: raw,
+        guard let created = BitmapContext.make(
             width: 1,
             height: 1,
-            bitsPerComponent: 8,
-            bytesPerRow: 4,
-            space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            colorSpace: colorSpace,
+            data: raw,
+            bytesPerRow: 4
         ) else {
             raw.deallocate()
             return nil

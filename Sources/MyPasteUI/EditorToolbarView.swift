@@ -42,23 +42,33 @@ final class ToolbarButton: NSView {
     var theme: InterfaceTheme
 
     var isSelectedState = false {
-        didSet { updateBackground() }
+        didSet {
+            guard isSelectedState != oldValue else { return }
+            updateBackground()
+        }
     }
     var isAccent = false {
-        didSet { updateBackground() }
+        didSet {
+            guard isAccent != oldValue else { return }
+            updateBackground()
+        }
     }
     /// 引导描边：用户还没用过文字输入时，给文字工具一圈强调色边框。
     /// 描边保留在图层上（`layer.borderWidth`），但**只在提示状态翻转时**才写 ——
     /// `borderWidth` 变化不可 GPU 合成、会触发布局，悬停进出不能反复重写它。
     var isHinted = false {
         didSet {
+            guard isHinted != oldValue else { return }
             updateBackground()
             needsDisplay = true
         }
     }
 
     private var isHovering = false {
-        didSet { updateBackground() }
+        didSet {
+            guard isHovering != oldValue else { return }
+            updateBackground()
+        }
     }
     private var trackingAreaRef: NSTrackingArea?
 
@@ -291,14 +301,23 @@ final class ToolbarButton: NSView {
 private final class ColorSwatchButton: NSButton {
     let swatch: RGBAColor
     var isSelectedState = false {
-        didSet { needsDisplay = true }
+        didSet {
+            guard isSelectedState != oldValue else { return }
+            needsDisplay = true
+        }
     }
     private var isHovering = false {
-        didSet { needsDisplay = true }
+        didSet {
+            guard isHovering != oldValue else { return }
+            needsDisplay = true
+        }
     }
     /// 按下态：走真实 `mouseDown` / `mouseUp` 事件，底色与悬停底同位置、更实一档。
     private var isPressing = false {
-        didSet { needsDisplay = true }
+        didSet {
+            guard isPressing != oldValue else { return }
+            needsDisplay = true
+        }
     }
     private var trackingAreaRef: NSTrackingArea?
 
@@ -372,14 +391,23 @@ private final class ColorSwatchButton: NSButton {
 private final class WidthDotButton: NSButton {
     let lineWidth: CGFloat
     var isSelectedState = false {
-        didSet { needsDisplay = true }
+        didSet {
+            guard isSelectedState != oldValue else { return }
+            needsDisplay = true
+        }
     }
     private var isHovering = false {
-        didSet { needsDisplay = true }
+        didSet {
+            guard isHovering != oldValue else { return }
+            needsDisplay = true
+        }
     }
     /// 按下态：走真实 `mouseDown` / `mouseUp` 事件，底色与悬停底同位置、更实一档。
     private var isPressing = false {
-        didSet { needsDisplay = true }
+        didSet {
+            guard isPressing != oldValue else { return }
+            needsDisplay = true
+        }
     }
     private var trackingAreaRef: NSTrackingArea?
 
@@ -449,10 +477,25 @@ private final class MosaicBrushDotButton: NSButton {
     let lineWidth: CGFloat
     let dotDiameter: CGFloat
     let theme: InterfaceTheme
-    var isSelectedState = false { didSet { needsDisplay = true } }
-    private var isHovering = false { didSet { needsDisplay = true } }
+    var isSelectedState = false {
+        didSet {
+            guard isSelectedState != oldValue else { return }
+            needsDisplay = true
+        }
+    }
+    private var isHovering = false {
+        didSet {
+            guard isHovering != oldValue else { return }
+            needsDisplay = true
+        }
+    }
     /// 按下态：走真实 `mouseDown` / `mouseUp` 事件，底色与悬停底同位置、更实一档。
-    private var isPressing = false { didSet { needsDisplay = true } }
+    private var isPressing = false {
+        didSet {
+            guard isPressing != oldValue else { return }
+            needsDisplay = true
+        }
+    }
     private var trackingAreaRef: NSTrackingArea?
 
     init(lineWidth: CGFloat, theme: InterfaceTheme) {

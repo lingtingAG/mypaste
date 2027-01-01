@@ -1281,6 +1281,30 @@ final class CanvasInteractionTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(origin.x, -0.5, "文字不应被反向推出选区")
     }
 
+    func testChangingSelectionClearsStaleAnnotationEditingState() {
+        drag(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 500, y: 400))
+        press("r", keyCode: 15, modifiers: .command)
+        drag(from: CGPoint(x: 150, y: 150), to: CGPoint(x: 300, y: 250))
+        // 拖动态残留：覆盖层、快照、微调标记还挂在画布上
+        canvas.movingAnnotationOverlay = canvas.annotations[0]
+        canvas.movingAnnotationSnapshot = canvas.annotations
+        canvas.movingAnnotationDidChange = true
+        canvas.nudgingSelectedAnnotation = true
+
+        canvas.resetSelection()
+        XCTAssertNil(canvas.movingAnnotationOverlay, "重置选区必须清掉拖动覆盖层")
+        XCTAssertNil(canvas.movingAnnotationSnapshot)
+        XCTAssertFalse(canvas.movingAnnotationDidChange)
+        XCTAssertFalse(canvas.nudgingSelectedAnnotation)
+        XCTAssertTrue(canvas.undoStack.isEmpty)
+        XCTAssertNil(canvas.selectedAnnotationID)
+
+        canvas.requestSelectWholeScreen()
+        XCTAssertEqual(canvas.selection, canvas.bounds)
+        XCTAssertNil(canvas.movingAnnotationOverlay)
+        XCTAssertTrue(canvas.undoStack.isEmpty)
+    }
+
     // MARK: - Event helpers
 
     @discardableResult

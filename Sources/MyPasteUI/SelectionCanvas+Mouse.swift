@@ -295,10 +295,7 @@ extension SelectionCanvasView {
                 finalRect = Geometry.clampedRect(finalRect, to: bounds)
             }
             selection = finalRect
-            annotations.removeAll()
-            undoStack.removeAll()
-            redoStack.removeAll()
-            selectedAnnotationID = nil
+            clearEditingState()
             tool = initialTool
             pendingWindowSelection = nil
             hoveredWindow = nil

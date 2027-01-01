@@ -20,8 +20,8 @@ private func myPasteHotKeyHandler(
     )
     guard status == noErr else { return OSStatus(eventNotHandledErr) }
     let center = Unmanaged<HotKeyCenter>.fromOpaque(userData).takeUnretainedValue()
-    center.dispatch(id: hotKeyID.id)
-    return noErr
+    // 非本中心的 hotkey 必须交还事件：Carbon 同目标上返回 noErr 会让后续处理器不再收到
+    return center.dispatch(id: hotKeyID.id) ? noErr : OSStatus(eventNotHandledErr)
 }
 
 public final class HotKeyCenter {
@@ -41,7 +41,8 @@ public final class HotKeyCenter {
 
     @discardableResult
     public func register(_ shortcut: Shortcut, handler: @escaping () -> Void) -> UInt32? {
-        installHandlerIfNeeded()
+        // 安装处理器失败时注册热键只会吞掉组合键却永不回调，宁可注册失败让上层提示
+        guard installHandlerIfNeeded() else { return nil }
 
         let id = nextID
         nextID += 1
@@ -69,28 +70,34 @@ public final class HotKeyCenter {
         handlers.removeAll()
     }
 
-    fileprivate func dispatch(id: UInt32) {
-        guard let handler = handlers[id] else { return }
+    /// 路由一次热键事件。返回 false 表示这个 id 不属于本中心，调用方必须交还事件。
+    func dispatch(id: UInt32) -> Bool {
+        guard let handler = handlers[id] else { return false }
         if Thread.isMainThread {
             handler()
         } else {
             DispatchQueue.main.async(execute: handler)
         }
+        return true
     }
 
-    private func installHandlerIfNeeded() {
-        guard eventHandler == nil else { return }
+    private func installHandlerIfNeeded() -> Bool {
+        if eventHandler != nil { return true }
         var eventType = EventTypeSpec(
             eventClass: OSType(kEventClassKeyboard),
             eventKind: UInt32(kEventHotKeyPressed)
         )
-        InstallEventHandler(
+        var ref: EventHandlerRef?
+        let status = InstallEventHandler(
             GetApplicationEventTarget(),
             myPasteHotKeyHandler,
             1,
             &eventType,
             Unmanaged.passUnretained(self).toOpaque(),
-            &eventHandler
+            &ref
         )
+        guard status == noErr, let ref else { return false }
+        eventHandler = ref
+        return true
     }
 }

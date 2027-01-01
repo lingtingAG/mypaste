@@ -360,53 +360,20 @@ public enum AnnotationRenderer {
         }
     }
 
-    /// 文字排版结果缓存：折行文字在选区几何变化时会被反复重排。
-    ///
-    /// 实测 `CTTypesetterCreate` + `SuggestLineBreak` ≈ 0.022 ms/次，
-    /// 而「折行结果」只取决于「文本 + 字号 + 折行宽度」，与颜色、位置无关，
-    /// 所以可以按这三个量缓存；绘制时再套颜色与原点。
-    ///
-    /// 缓存的是**折行后的行**（不是 CTLine）：CTLine 带颜色，
-    /// 按颜色缓存会让同一段文字因颜色不同而重复排版。
+    /// 绘制用的排版结果：折行与尺寸都取自 `TextMetrics` 的同一份缓存，
+    /// 这里只做打包，不再维护第二套缓存与淘汰策略。
     struct TextLayout: Equatable {
         let lines: [String]
         let size: CGSize
         let step: CGFloat
     }
 
-    private static let textLayoutLock = NSLock()
-    private static var textLayoutCache: [TextLayoutKey: TextLayout] = [:]
-    private static let textLayoutCacheLimit = 256
-
-    private struct TextLayoutKey: Hashable {
-        let text: String
-        let fontSize: CGFloat
-        let wrapWidth: CGFloat?
-    }
-
-    /// 折行结果与尺寸的缓存入口；缓存未命中时按 `TextMetrics` 的口径现算，结果逐值相同。
     static func textLayout(for string: String, fontSize: CGFloat, wrapWidth: CGFloat?) -> TextLayout {
-        let key = TextLayoutKey(text: string, fontSize: fontSize, wrapWidth: wrapWidth)
-        textLayoutLock.lock()
-        if let hit = textLayoutCache[key] {
-            textLayoutLock.unlock()
-            return hit
-        }
-        textLayoutLock.unlock()
-
         let lines = TextMetrics.wrappedLines(string, fontSize: fontSize, wrapWidth: wrapWidth)
-        let size = TextMetrics.textSize(lines: lines, fontSize: fontSize, wrapWidth: wrapWidth)
+        let size = TextMetrics.textSize(string, fontSize: fontSize, wrapWidth: wrapWidth)
         let font = TextMetrics.font(size: fontSize)
         let step = TextMetrics.lineHeight(for: font, fontSize: fontSize)
-        let layout = TextLayout(lines: lines, size: size, step: step)
-
-        textLayoutLock.lock()
-        if textLayoutCache.count >= textLayoutCacheLimit {
-            textLayoutCache.removeAll(keepingCapacity: true)
-        }
-        textLayoutCache[key] = layout
-        textLayoutLock.unlock()
-        return layout
+        return TextLayout(lines: lines, size: size, step: step)
     }
 
     private static func drawNumber(_ value: Int, center: CGPoint, lineWidth: CGFloat, color: RGBAColor, in context: CGContext) {
@@ -679,19 +646,12 @@ public enum AnnotationRenderer {
         guard x < image.width, y < image.height else { return nil }
         // 高频取色请用 PixelSampler；这里先裁剪 1px，避免把整图 draw 进 1×1 上下文
         guard let pixel = image.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)) else { return nil }
-        var rgba = [UInt8](repeating: 0, count: 4)
-        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
-        guard let context = CGContext(
-            data: &rgba,
-            width: 1,
-            height: 1,
-            bitsPerComponent: 8,
-            bytesPerRow: 4,
-            space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return nil }
+        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = BitmapContext.make(width: 1, height: 1, colorSpace: colorSpace),
+              let data = context.data else { return nil }
         context.interpolationQuality = .none
         context.draw(pixel, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let rgba = data.assumingMemoryBound(to: UInt8.self)
         let alpha = Double(rgba[3]) / 255.0
         let unpremultiply: (UInt8) -> Double = { component in
             let value = Double(component) / 255.0

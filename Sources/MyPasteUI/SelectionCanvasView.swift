@@ -249,8 +249,9 @@ public final class SelectionCanvasView: NSView, EditorToolbarDelegate {
 
     // MARK: - Reset / export
 
-    func resetSelection() {
-        selection = nil
+    /// 清空随一次选区存在的编辑态。换选区与重置选区共用这一份清单，
+    /// 避免各条路径各自列举字段、新加字段时漏清。
+    func clearEditingState() {
         annotations.removeAll()
         undoStack.removeAll()
         redoStack.removeAll()
@@ -259,6 +260,15 @@ public final class SelectionCanvasView: NSView, EditorToolbarDelegate {
         strokeTool = nil
         strokePathCache.reset()
         selectedAnnotationID = nil
+        nudgingSelectedAnnotation = false
+        movingAnnotationOverlay = nil
+        movingAnnotationSnapshot = nil
+        movingAnnotationDidChange = false
+    }
+
+    func resetSelection() {
+        selection = nil
+        clearEditingState()
         hideToolbar()
         tool = initialTool
         needsDisplay = true

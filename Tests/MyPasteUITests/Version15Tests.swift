@@ -207,6 +207,30 @@ final class Version15Tests: XCTestCase {
         XCTAssertEqual(try pinFiles(in: root).count, 6)
     }
 
+    func testAbandoningPendingPinClearsUnsavedStateAndManifestRecord() throws {
+        let (board, root) = try makeIsolatedBoard()
+        defer {
+            board.closeAll()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
+        let pin = try XCTUnwrap(board.present(
+            image: Self.makeImage(width: 80, height: 60),
+            at: CGRect(x: 100, y: 100, width: 80, height: 60),
+            screen: screen,
+            scale: 2,
+            waitsForHostPNG: true
+        ))
+        XCTAssertTrue(board.hasUnsavedPins, "等宿主回填 PNG 期间应算作有未保存文件")
+        XCTAssertEqual(PinStore(rootURL: root).loadRecords().count, 1, "清单应已写入这条记录")
+
+        board.abandonPendingFile(for: pin)
+        XCTAssertFalse(board.hasUnsavedPins, "作废计划后不能再算作未保存文件")
+        XCTAssertTrue(PinStore(rootURL: root).loadRecords().isEmpty, "清单不应保留未落盘的记录")
+        XCTAssertEqual(board.count, 1, "贴图窗口仍可使用")
+        XCTAssertNil(pin.plannedFileURL)
+    }
+
     // MARK: - P2 模糊边缘与导出一致
 
     func testBlurNearSelectionEdgeMatchesExport() throws {
@@ -436,6 +460,74 @@ final class Version15Tests: XCTestCase {
         try damaged.write(to: store.manifestURL)
         XCTAssertFalse(board.persist(), "清单被截断时不能报告保存成功")
         XCTAssertEqual(try Data(contentsOf: store.manifestURL), damaged)
+    }
+
+    func testRapidVisibilityTogglePersistsFinalVisibleState() throws {
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
+        let (board, root) = try makeIsolatedBoard()
+        defer {
+            board.closeAll()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let store = PinStore(rootURL: root)
+        let pin = try XCTUnwrap(board.present(
+            image: Self.makeImage(width: 30, height: 20),
+            at: nil,
+            screen: screen,
+            scale: 2
+        ))
+        waitUntil(5) { pin.ownedFileURL != nil }
+        board.flushPersistForTests()
+        XCTAssertTrue(board.persist())
+
+        board.hideAll()
+        board.showAll()
+        XCTAssertTrue(board.persist())
+
+        XCTAssertTrue(pin.window?.isVisible == true)
+        XCTAssertEqual(store.loadRecords().map(\.isHidden), [false])
+    }
+
+    func testCloseAfterStalePersistCallbackDoesNotLeaveMissingFileInManifest() throws {
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
+        let (board, root) = try makeIsolatedBoard()
+        defer {
+            board.closeAll()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let store = PinStore(rootURL: root)
+        let image = Self.makeImage(width: 30, height: 20)
+        let fileA = try store.writePinFile(named: "a.png", image: image)
+        let fileB = try store.writePinFile(named: "b.png", image: image)
+        _ = try XCTUnwrap(board.present(
+            image: image,
+            at: CGRect(x: 100, y: 100, width: 80, height: 60),
+            screen: screen,
+            scale: 2,
+            originalFileURL: fileA
+        ))
+        RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+        XCTAssertTrue(board.persist())
+
+        // hideAll 入队异步写；用同一串行队列的同步读等它写完并入队 MainActor 回调。
+        board.hideAll()
+        _ = store.loadManifest()
+        // 旧回调执行前同步贴上 B（内部走 persistNow），再放行旧回调。
+        let pinB = try XCTUnwrap(board.present(
+            image: image,
+            at: CGRect(x: 250, y: 100, width: 80, height: 60),
+            screen: screen,
+            scale: 2,
+            originalFileURL: fileB
+        ))
+        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+
+        pinB.closePin()
+        XCTAssertTrue(board.persist())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fileB.path))
+        let manifest = store.loadRecords()
+        XCTAssertEqual(manifest.map(\.fileName), [fileA.lastPathComponent])
+        XCTAssertEqual(manifest.count, board.count)
     }
 
     // MARK: - P3 仅复制

@@ -179,17 +179,45 @@ public final class PinStore: @unchecked Sendable {
 
     public func saveRecords(_ pins: [PersistedPin]) throws {
         try queue.sync {
-            // 每次写入都重新检查磁盘：运行中被截断或改坏的清单不得覆盖。
-            _ = loadManifestOnQueue()
-            guard allowManifestOverwrite else {
-                throw PinStoreError.manifestCorrupted
-            }
-            let payload = Payload(schemaVersion: Self.currentSchemaVersion, pins: pins.map(Record.init))
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            let data = try encoder.encode(payload)
-            try SecureFileWriter.write(data, to: manifestURL)
+            try saveRecordsOnQueue(pins)
         }
+    }
+
+    /// 异步写清单：校验、编码与落盘都在内部串行队列，完成后回主线程报结果。
+    /// 高频几何回写应走这里，避免拖动/缩放停止后的主线程同步磁盘 IO。
+    public func saveRecordsAsync(
+        _ pins: [PersistedPin],
+        completion: (@MainActor (Error?) -> Void)? = nil
+    ) {
+        queue.async { [weak self] in
+            guard let self else {
+                Task { @MainActor in completion?(PinStoreError.storeDeallocated) }
+                return
+            }
+            var failure: Error?
+            do {
+                try self.saveRecordsOnQueue(pins)
+            } catch {
+                failure = error
+            }
+            Task { @MainActor in
+                completion?(failure)
+            }
+        }
+    }
+
+    /// 调用方必须在 store 队列上（saveRecords / saveRecordsAsync 已保证）
+    private func saveRecordsOnQueue(_ pins: [PersistedPin]) throws {
+        // 每次写入都重新检查磁盘：运行中被截断或改坏的清单不得覆盖。
+        _ = loadManifestOnQueue()
+        guard allowManifestOverwrite else {
+            throw PinStoreError.manifestCorrupted
+        }
+        let payload = Payload(schemaVersion: Self.currentSchemaVersion, pins: pins.map(Record.init))
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try encoder.encode(payload)
+        try SecureFileWriter.write(data, to: manifestURL)
     }
 
     /// 删除清单未引用且不在保护集合中的 PNG。清单损坏时不要调用，以免误删。
@@ -221,6 +249,8 @@ public final class PinStore: @unchecked Sendable {
     public enum PinStoreError: Error, Equatable {
         case manifestCorrupted
         case invalidFileName
+        /// 异步写排队期间 store 已释放：写入没有发生，必须如实上报
+        case storeDeallocated
     }
 
     private func loadManifestOnQueue() -> PinManifestLoad {

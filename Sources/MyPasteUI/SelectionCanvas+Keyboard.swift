@@ -194,6 +194,8 @@ extension SelectionCanvasView {
            abs(annotations[index].lineWidth - width) > 0.01 {
             pushUndoSnapshot()
             annotations[index].lineWidth = width
+            // 选中标注换了笔刷档位：重绘它的新外沿，否则画布停在旧粗细
+            needsDisplay = true
         }
         if let point = cursorPoint {
             invalidateCursor(from: point, to: point)
@@ -296,12 +298,8 @@ extension SelectionCanvasView {
             showToast(Self.cannotChangeSelectionMessage)
             return
         }
+        resetSelection()
         selection = bounds
-        annotations.removeAll()
-        undoStack.removeAll()
-        redoStack.removeAll()
-        selectedAnnotationID = nil
-        tool = initialTool
         showToolbar()
         showTextInputHintIfNeeded()
         needsDisplay = true

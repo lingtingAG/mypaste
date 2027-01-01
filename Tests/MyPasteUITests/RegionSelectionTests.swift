@@ -195,6 +195,21 @@ final class RegionSelectionTests: XCTestCase {
         XCTAssertLessThan(totalArea, view.bounds.width * view.bounds.height * 0.2, "拖动帧脏区总面积应远小于整屏")
     }
 
+    func testViewInstallsHoverTrackingSoOtherScreensCanActivate() throws {
+        let view = try makeView()
+        view.updateTrackingAreas()
+        view.updateTrackingAreas()
+        let owned = view.trackingAreas.filter { $0.owner === view }
+        XCTAssertEqual(owned.count, 1, "重复更新追踪区域后只应保留一份")
+        XCTAssertTrue(owned[0].options.contains(.mouseEnteredAndExited))
+        XCTAssertTrue(owned[0].options.contains(.mouseMoved))
+
+        var activated = 0
+        view.onActivate = { _ in activated += 1 }
+        view.mouseEntered(with: try mouseIn(view, .mouseMoved, at: CGPoint(x: 10, y: 10)))
+        XCTAssertEqual(activated, 1)
+    }
+
     func testSessionExternalCancelDuringCaptureIgnoresLateBatchAndNeverFiresCallbacks() async throws {
         let screen = try XCTUnwrap(NSScreen.screens.first)
         let captured = try XCTUnwrap(makeCaptured(screen: screen))
