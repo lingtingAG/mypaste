@@ -330,6 +330,12 @@ public final class AppSettings {
         NotificationCenter.default.post(name: .myPasteSettingsDidChange, object: self)
     }
 
+    /// 设置窗口上次停留的分页（`PreferencesPage.rawValue`）；没写过就是 0，非法取值由设置窗口回落到第一页。
+    public var preferencesPage: Int {
+        get { defaults.integer(forKey: prefix + "preferencesPage") }
+        set { set(newValue, key: "preferencesPage") }
+    }
+
     public var hasCompletedWelcome: Bool {
         get { defaults.bool(forKey: prefix + "hasCompletedWelcome") }
         set { set(newValue, key: "hasCompletedWelcome") }

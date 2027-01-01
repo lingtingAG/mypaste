@@ -154,7 +154,8 @@ public enum DebugSnapshots {
         }
 
         try renderPinPreview(desktop: desktop, directory: directory, outputs: &outputs)
-        try renderPreferences(directory: directory, outputs: &outputs)
+        try renderPreferences(directory: directory, appearance: .aqua, outputs: &outputs)
+        try renderPreferences(directory: directory, appearance: .darkAqua, outputs: &outputs)
         try renderHistory(desktop: desktop, directory: directory, outputs: &outputs)
         try renderMenuBarIcon(directory: directory, outputs: &outputs)
         try renderRecordingIndicator(directory: directory, outputs: &outputs)
@@ -242,7 +243,7 @@ public enum DebugSnapshots {
     }
 
     @MainActor
-    private static func renderPreferences(directory: URL, outputs: inout [URL]) throws {
+    private static func renderPreferences(directory: URL, appearance: NSAppearance.Name, outputs: inout [URL]) throws {
         let suiteName = "com.mypaste.snapshot.\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suiteName) else { return }
         defaults.removePersistentDomain(forName: suiteName)
@@ -252,19 +253,30 @@ public enum DebugSnapshots {
         settings.fullScreenShortcut = .fullScreen
         settings.recordShortcut = .record
         settings.fullRecordShortcut = .fullRecord
-        let controller = PreferencesWindowController(settings: settings, onHotkeysChanged: { [] })
         // 五个分页各出一张：显式绑定页面与文件名，调整分页顺序后文件名仍与内容一致
         let pages: [(page: PreferencesPage, name: String)] = [
-            (.hotkeys, "08-preferences.png"),
-            (.capture, "08b-preferences-capture.png"),
-            (.system, "08c-preferences-system.png"),
-            (.usage, "08d-preferences-usage.png"),
-            (.recording, "08e-preferences-recording.png"),
+            (.hotkeys, "08-preferences"),
+            (.capture, "08b-preferences-capture"),
+            (.system, "08c-preferences-system"),
+            (.usage, "08d-preferences-usage"),
+            (.recording, "08e-preferences-recording"),
         ]
-        for entry in pages {
-            guard let view = controller.makeSnapshotContentView(pageIndex: entry.page.rawValue),
-                  let image = cache(view: view) else { continue }
-            try write(image, name: entry.name, to: directory, outputs: &outputs)
+        let suffix = appearance == .darkAqua ? "-dark" : ""
+        // 窗口跟随系统外观，离屏渲染必须自己固定外观：语义色按它解析，结果不随机器当前外观变化
+        let appAppearance = NSApp.appearance
+        NSApp.appearance = NSAppearance(named: appearance)
+        var rendered: [(name: String, image: CGImage)] = []
+        NSAppearance(named: appearance)?.performAsCurrentDrawingAppearance {
+            let controller = PreferencesWindowController(settings: settings, onHotkeysChanged: { [] })
+            for entry in pages {
+                guard let view = controller.makeSnapshotContentView(pageIndex: entry.page.rawValue),
+                      let image = cache(view: view) else { continue }
+                rendered.append(("\(entry.name)\(suffix).png", image))
+            }
+        }
+        NSApp.appearance = appAppearance
+        for entry in rendered {
+            try write(entry.image, name: entry.name, to: directory, outputs: &outputs)
         }
         defaults.removePersistentDomain(forName: suiteName)
     }
@@ -461,15 +473,28 @@ public enum DebugSnapshots {
 
     @MainActor
     private static func preferencesFullUsageView() -> CGImage? {
-        let controller = PreferencesWindowController(settings: AppSettings.shared, onHotkeysChanged: { [] })
-        guard let document = controller.pageDocumentViewForSnapshot(pageIndex: PreferencesPage.usage.rawValue),
-              let docImage = cache(view: document) else { return nil }
-        let size = document.bounds.size
-        return OffscreenRenderer.render(size: size, scale: 2, draw: { context in
-            NSColor(srgbRed: 0.961, green: 0.965, blue: 0.973, alpha: 1).setFill()
-            CGRect(origin: .zero, size: size).fill()
-            AnnotationRenderer.drawImageTopLeft(docImage, in: CGRect(origin: .zero, size: size), in: context)
-        })
+        // 用真实设置渲染，所以分页选择会写回偏好：渲染完恢复原值，不改用户的上次分页
+        let originalPage = AppSettings.shared.preferencesPage
+        let appAppearance = NSApp.appearance
+        NSApp.appearance = NSAppearance(named: .aqua)
+        defer {
+            NSApp.appearance = appAppearance
+            AppSettings.shared.preferencesPage = originalPage
+        }
+        guard let aqua = NSAppearance(named: .aqua) else { return nil }
+        var rendered: CGImage?
+        aqua.performAsCurrentDrawingAppearance {
+            let controller = PreferencesWindowController(settings: AppSettings.shared, onHotkeysChanged: { [] })
+            guard let document = controller.pageDocumentViewForSnapshot(pageIndex: PreferencesPage.usage.rawValue),
+                  let docImage = cache(view: document) else { return }
+            let size = document.bounds.size
+            rendered = OffscreenRenderer.render(size: size, scale: 2, draw: { context in
+                PrefsTheme.windowBackground.setFill()
+                CGRect(origin: .zero, size: size).fill()
+                AnnotationRenderer.drawImageTopLeft(docImage, in: CGRect(origin: .zero, size: size), in: context)
+            })
+        }
+        return rendered
     }
 
     @MainActor

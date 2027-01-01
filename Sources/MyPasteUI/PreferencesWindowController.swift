@@ -10,39 +10,75 @@ final class PreferencesWindow: NSWindow {
 
 private final class PreferencesRootView: NSView {
     override var isFlipped: Bool { true }
+
+    /// 根视图铺页面底色；分页文档视图复用本类但保持透明
+    var fillColor: NSColor? { didSet { needsDisplay = true } }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let fillColor else { return }
+        fillColor.setFill()
+        bounds.fill()
+    }
 }
 
-/// 设置窗口的视觉规范：冷石浅色底 + 墨色文字 + 单一深青强调色。
+/// 铺底色的容器。在 `draw` 里填而不是设 `layer.backgroundColor`：
+/// 语义色是动态色，图层颜色是静态 CGColor，只有重画才会跟着系统外观走。
+private final class FillView: NSView {
+    private let fill: NSColor
+    private let cornerRadius: CGFloat
+
+    init(fill: NSColor, cornerRadius: CGFloat = 0) {
+        self.fill = fill
+        self.cornerRadius = cornerRadius
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func draw(_ dirtyRect: NSRect) {
+        fill.setFill()
+        if cornerRadius > 0 {
+            NSBezierPath(roundedRect: bounds, xRadius: cornerRadius, yRadius: cornerRadius).fill()
+        } else {
+            bounds.fill()
+        }
+    }
+}
+
+/// 设置窗口的视觉规范：全部用系统语义色，窗口跟随系统外观。
 ///
-/// 方向来自应用自己的主要表面：截图覆盖层是近黑底、白色描边、精确的选区线。
-/// 设置窗口过去用暖米白 + 陶土橙，那是被模型默认偏爱的配色，与覆盖层不是同一套语言；
-/// 现在改成冷石底与墨色文字，只保留一个深青强调色用于「当前选中 / 主操作」。
-/// 固定浅色、不跟随系统深色：设置是「阅读与配置」场景。
+/// 上一版是固定浅色值 + 品牌深青强调色并强制窗口为 `.aqua`：深色模式下设置窗口仍是浅的，
+/// 侧栏深青也与标准控件用的系统强调色不一致。品牌深青只留在截图覆盖层与应用图标里。
 /// internal：`ShortcutRecorderButton` 也在设置窗口里用，必须和按钮 / 弹出框同一套色。
 enum PrefsTheme {
-    /// 页面底：冷石浅灰，比纯白耐看，且让浮在上面的控件有层次
-    static let windowBackground = NSColor(srgbRed: 0.961, green: 0.965, blue: 0.973, alpha: 1)
-    /// 侧边栏：比页面底深一档的冷灰，靠明度区分主次而不是靠描边
-    static let sidebarBackground = NSColor(srgbRed: 0.925, green: 0.933, blue: 0.949, alpha: 1)
-    /// 分组面板：只比页面底亮一点的面（surface tint），不画描边
-    static let cardBackground = NSColor(srgbRed: 0.992, green: 0.994, blue: 0.998, alpha: 1)
+    /// 页面底：浅色 0.965，与旧固定值（0.961 / 0.965 / 0.973）几乎相同
+    static let windowBackground = NSColor.underPageBackgroundColor
+    /// 侧边栏：系统没有侧栏底色语义色，取 `gridColor` 只为它的明度档位（浅色 0.902，旧值 0.925 / 0.933 / 0.949），比页面底深一档
+    static let sidebarBackground = NSColor.gridColor
+    /// 分组面板：控件面底色，浅色纯白（旧值 0.992），不画描边
+    static let cardBackground = NSColor.controlBackgroundColor
     /// 发丝分隔线（行之间、页脚）
-    static let separator = NSColor(srgbRed: 0.894, green: 0.906, blue: 0.925, alpha: 1)
-    /// 控件描边：比发丝线深一档。录制框靠它才看得出边界。
-    static let controlBorder = NSColor(srgbRed: 0.835, green: 0.851, blue: 0.878, alpha: 1)
-    /// 正文墨色：在页面底上对比度 ≈ 15:1
-    static let primaryText = NSColor(srgbRed: 0.078, green: 0.086, blue: 0.102, alpha: 1)
-    /// 次要文字：对比度 ≈ 6.3:1（AA）
-    static let secondaryText = NSColor(srgbRed: 0.333, green: 0.361, blue: 0.408, alpha: 1)
-    /// 三级文字（禁用态、注脚）：对比度 ≈ 4.6:1（AA）
-    static let tertiaryText = NSColor(srgbRed: 0.478, green: 0.510, blue: 0.561, alpha: 1)
-    /// 唯一强调色：深青。只用于「当前选中 / 主操作」，不用于装饰
-    static let accent = NSColor(srgbRed: 0.043, green: 0.431, blue: 0.412, alpha: 1)
-    /// 次按钮底色：比面板底深一档的冷灰，放在面板上才看得出是按钮
-    static let secondaryFill = NSColor(srgbRed: 0.933, green: 0.941, blue: 0.957, alpha: 1)
-    static let secondaryHoverFill = NSColor(srgbRed: 0.894, green: 0.906, blue: 0.925, alpha: 1)
+    static let separator = NSColor.separatorColor
+    /// 控件描边：系统没有描边语义色，取最淡一级文字色（浅色 ≈ 0.90，旧值 0.835）。录制框靠它才看得出边界
+    static let controlBorder = NSColor.quaternaryLabelColor
+    static let primaryText = NSColor.labelColor
+    static let secondaryText = NSColor.secondaryLabelColor
+    /// 三级文字：系统的 `tertiaryLabelColor` 在浅色下实测只有 2.66:1（页脚注脚），
+    /// 低于 HIG 要求的 4.5:1。浅色用更深的固定灰，深色沿用系统值（实测 15.5:1）。
+    /// 用 sRGB 灰而不是 `calibratedWhite`：后者换算到 sRGB 会变浅，0.44 实测只有 3.19:1。
+    static let tertiaryText = NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor.tertiaryLabelColor
+            : NSColor(srgbRed: 0.36, green: 0.36, blue: 0.36, alpha: 1)
+    }
+    /// 唯一强调色：跟随系统强调色，与标准控件同色
+    static let accent = NSColor.controlAccentColor
+    /// 次按钮底色：浅色 0.965（旧值 0.933 / 0.941 / 0.957），放在面板上才看得出是按钮
+    static let secondaryFill = NSColor.underPageBackgroundColor
+    static let secondaryHoverFill = NSColor.quaternaryLabelColor
     static var accentSoft: NSColor { accent.withAlphaComponent(0.12) }
-    static var hoverFill: NSColor { NSColor.black.withAlphaComponent(0.045) }
+    static var hoverFill: NSColor { NSColor.quaternaryLabelColor }
 
     static let cardCornerRadius: CGFloat = 10
     static let controlCornerRadius: CGFloat = 7
@@ -69,9 +105,6 @@ private final class SettingsCardView: NSView {
         super.init(frame: .zero)
         wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
-        layer?.backgroundColor = PrefsTheme.cardBackground.cgColor
-        layer?.cornerRadius = PrefsTheme.cardCornerRadius
-        layer?.borderWidth = 0
         stack.orientation = .vertical
         stack.alignment = .width
         stack.spacing = 0
@@ -87,13 +120,19 @@ private final class SettingsCardView: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    override func draw(_ dirtyRect: NSRect) {
+        PrefsTheme.cardBackground.setFill()
+        NSBezierPath(
+            roundedRect: bounds,
+            xRadius: PrefsTheme.cardCornerRadius,
+            yRadius: PrefsTheme.cardCornerRadius
+        ).fill()
+    }
+
     /// 追加一行；第一行之外自动插入分隔线。
     func addRow(_ view: NSView) {
         if rowCount > 0 {
-            let rule = NSView()
-            rule.wantsLayer = true
-            rule.layer?.backgroundColor = PrefsTheme.separator.cgColor
-            rule.translatesAutoresizingMaskIntoConstraints = false
+            let rule = FillView(fill: PrefsTheme.separator)
             rule.heightAnchor.constraint(equalToConstant: 1).isActive = true
             stack.addArrangedSubview(rule)
             NSLayoutConstraint.activate([
@@ -176,6 +215,11 @@ private final class SettingsNavItem: NSView {
         addCursorRect(bounds, cursor: .pointingHand)
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearance(animated: false)
+    }
+
     private func updateAppearance(animated: Bool) {
         let fill: NSColor
         if isSelected {
@@ -188,7 +232,8 @@ private final class SettingsNavItem: NSView {
         CATransaction.begin()
         CATransaction.setAnimationDuration(animated ? UITheme.Motion.micro : 0)
         CATransaction.setAnimationTimingFunction(UITheme.Motion.easeOut)
-        layer?.backgroundColor = fill.cgColor
+        // 图层颜色是静态 CGColor：动态色必须按本视图当前外观解析
+        effectiveAppearance.performAsCurrentDrawingAppearance { layer?.backgroundColor = fill.cgColor }
         CATransaction.commit()
         label.textColor = isSelected ? PrefsTheme.accent : PrefsTheme.primaryText
         iconView.contentTintColor = isSelected ? PrefsTheme.accent : PrefsTheme.secondaryText
@@ -350,9 +395,9 @@ final class UsageShortcutPairView: NSView {
     /// 列宽溢出检查 = intrinsicContentSize.width - bounds.width（调用方不得另行复制字体或留白参数）。
     override func draw(_ dirtyRect: NSRect) {
         let capRect = NSRect(x: 0, y: (bounds.height - 24) / 2, width: keycapWidth, height: 24)
-        NSColor(srgbRed: 0.949, green: 0.957, blue: 0.969, alpha: 1).setFill()
+        PrefsTheme.secondaryFill.setFill()
         NSBezierPath(roundedRect: capRect, xRadius: 5, yRadius: 5).fill()
-        NSColor(srgbRed: 0.84, green: 0.855, blue: 0.88, alpha: 1).setStroke()
+        PrefsTheme.controlBorder.setStroke()
         let border = NSBezierPath(roundedRect: capRect.insetBy(dx: 0.5, dy: 0.5), xRadius: 5, yRadius: 5)
         border.lineWidth = 1
         border.stroke()
@@ -638,20 +683,23 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         guard window == nil else { return }
         let window = PreferencesWindow(
             contentRect: NSRect(x: 0, y: 0, width: 880, height: 620),
-            styleMask: [.titled, .closable],
+            styleMask: [.titled, .closable, .resizable, .miniaturizable],
             backing: .buffered,
             defer: false
         )
         window.title = "MyPaste 设置"
         window.isReleasedWhenClosed = false
         window.delegate = self
-        // 固定暖色浅色：主题色都是固定色值，不随系统深浅色变化
-        window.appearance = NSAppearance(named: .aqua)
+        // 缩到 880 以下内容区的固定宽度约束会互相打架，底限就是初始尺寸
+        window.contentMinSize = NSSize(width: 880, height: 620)
+        // 最小化与缩放按钮置灰：只保留拖边缩放，窗口不会缩成图标也不会被一键放大
+        window.standardWindowButton(.miniaturizeButton)?.isEnabled = false
+        window.standardWindowButton(.zoomButton)?.isEnabled = false
         window.center()
 
         let root = PreferencesRootView()
         root.wantsLayer = true
-        root.layer?.backgroundColor = PrefsTheme.windowBackground.cgColor
+        root.fillColor = PrefsTheme.windowBackground
         window.contentView = root
 
         let sidebar = makeSidebar()
@@ -662,16 +710,10 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         content.wantsLayer = true
         root.addSubview(content)
 
-        let footerBar = NSView()
-        footerBar.translatesAutoresizingMaskIntoConstraints = false
-        footerBar.wantsLayer = true
-        footerBar.layer?.backgroundColor = PrefsTheme.windowBackground.cgColor
+        let footerBar = FillView(fill: PrefsTheme.windowBackground)
         content.addSubview(footerBar)
 
-        let footerRule = NSView()
-        footerRule.wantsLayer = true
-        footerRule.layer?.backgroundColor = PrefsTheme.separator.cgColor
-        footerRule.translatesAutoresizingMaskIntoConstraints = false
+        let footerRule = FillView(fill: PrefsTheme.separator)
         footerBar.addSubview(footerRule)
 
         let footer = NSTextField(labelWithString: "MyPaste 常驻菜单栏；屏幕录制权限变更后需要重新启动应用。")
@@ -730,16 +772,13 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         ])
 
         self.window = window
-        selectPage(.hotkeys, animated: false)
+        selectPage(PreferencesPage(rawValue: settings.preferencesPage) ?? .hotkeys, animated: false)
     }
 
     // MARK: - 侧边栏
 
     private func makeSidebar() -> NSView {
-        let sidebar = NSView()
-        sidebar.translatesAutoresizingMaskIntoConstraints = false
-        sidebar.wantsLayer = true
-        sidebar.layer?.backgroundColor = PrefsTheme.sidebarBackground.cgColor
+        let sidebar = FillView(fill: PrefsTheme.sidebarBackground)
 
         let brand = NSStackView()
         brand.orientation = .vertical
@@ -871,6 +910,8 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
     func selectPage(_ page: PreferencesPage, animated: Bool) {
         ensureWindow()
         selectedPage = page
+        window?.title = "MyPaste 设置 · \(page.title)"
+        settings.preferencesPage = page.rawValue
         for (key, scrollView) in pageScrollViews {
             let isSelected = key == page
             scrollView.isHidden = !isSelected
@@ -1422,11 +1463,7 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         for note in usageNotes {
             let row = NSView()
             row.translatesAutoresizingMaskIntoConstraints = false
-            let tagView = NSView()
-            tagView.wantsLayer = true
-            tagView.layer?.backgroundColor = PrefsTheme.accentSoft.cgColor
-            tagView.layer?.cornerRadius = 6
-            tagView.translatesAutoresizingMaskIntoConstraints = false
+            let tagView = FillView(fill: PrefsTheme.accentSoft, cornerRadius: 6)
             let tagLabel = NSTextField(labelWithString: note.lead)
             tagLabel.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
             tagLabel.textColor = PrefsTheme.accent
