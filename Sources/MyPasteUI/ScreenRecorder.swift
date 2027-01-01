@@ -10,7 +10,7 @@ protocol ScreenRecording: AnyObject {
     func stop()
 }
 
-/// 录屏：`SCStream` + `SCRecordingOutput`（macOS 15 起），文件由系统直接写盘。
+/// 录屏：`SCStream` + `SCRecordingOutput`，文件由系统直接写盘。
 /// 只录一块屏幕，不录音频。
 @MainActor
 final class ScreenRecorder: NSObject, ScreenRecording {
