@@ -481,7 +481,7 @@ final class ThemeAndUsageTests: XCTestCase {
         settings.captureShortcut = Shortcut(keyCode: 36, modifiers: UInt32(cmdKey))
 
         let controller = PreferencesWindowController(settings: settings, onHotkeysChanged: { [] })
-        let root = try XCTUnwrap(controller.makeSnapshotContentView(pageIndex: 3))
+        let root = try XCTUnwrap(controller.makeSnapshotContentView(pageIndex: 4))
         root.layoutSubtreeIfNeeded()
 
         let grids = root.descendants(of: UsageGridView.self)

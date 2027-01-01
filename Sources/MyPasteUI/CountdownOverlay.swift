@@ -1,6 +1,7 @@
 import AppKit
+import Carbon.HIToolbox
 
-/// 截图前的倒计时：默认不抢焦点，点击倒计时或按 Esc（本应用处于活动状态时的本地监听）可取消。
+/// 截图与录屏共用的倒计时：不抢焦点，点击倒计时、按 Esc（倒计时期间临时注册全局热键，退出即释放）或取消任务都可取消。
 enum CountdownOverlay {
     @MainActor
     static func run(seconds: Int, screen: NSScreen? = nil) async -> Bool {
@@ -8,8 +9,8 @@ enum CountdownOverlay {
         let panel = makePanel(seconds: seconds, screen: screen)
         let view = panel.contentView as? CountdownView
         panel.orderFrontRegardless()
-        var remaining = seconds
         var cancelled = false
+        let escapeHotkey = CountdownEscapeHotkey { cancelled = true }
         view?.onCancel = { cancelled = true }
         let localMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             if event.keyCode == 53 {
@@ -19,21 +20,28 @@ enum CountdownOverlay {
             return event
         }
         defer {
+            escapeHotkey?.stop()
             if let localMonitor {
                 NSEvent.removeMonitor(localMonitor)
             }
             panel.orderOut(nil)
             panel.close()
         }
-        while remaining > 0 {
-            if cancelled { return false }
-            update(panel, seconds: remaining)
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
-            remaining -= 1
+        let endNanoseconds = DispatchTime.now().uptimeNanoseconds + UInt64(seconds) * 1_000_000_000
+        var shownSeconds = -1
+        // 50ms 粒度检查取消：Esc 或点击后不等下一秒边界，立即收起面板并返回 false
+        while true {
+            if cancelled || Task.isCancelled { return false }
+            let now = DispatchTime.now().uptimeNanoseconds
+            guard now < endNanoseconds else { return true }
+            let remainingMs = (endNanoseconds - now) / 1_000_000
+            let shown = Int((remainingMs + 999) / 1000)
+            if shown != shownSeconds {
+                update(panel, seconds: shown)
+                shownSeconds = shown
+            }
+            try? await Task.sleep(nanoseconds: 50_000_000)
         }
-        // 任务被取消时上面的 sleep 会立刻返回，循环会把剩下的秒数空跑完；
-        // 不把取消算进返回值，最后一步的取消就会被报告成「继续」
-        return !cancelled && !Task.isCancelled
     }
 
     static func panelFrame(size: CGSize, in screenFrame: CGRect) -> CGRect {
@@ -85,6 +93,77 @@ enum CountdownOverlay {
 
 private final class CountdownPanel: NSPanel {
     override var canBecomeKey: Bool { true }
+}
+
+/// 倒计时存活期间把裸 Esc 注册为 Carbon 全局热键：不需要辅助功能/输入监控权限，也不激活本应用抢焦点。
+/// 独立 signature + 高位 id，并在回调里同时核对，避免与主菜单全局快捷键处理器串键。
+private final class CountdownEscapeHotkey {
+    private static let signature: OSType = 0x4D_50_45_53
+    private static let hotKeyID: UInt32 = 0x4D50_4553
+
+    private let onEscape: () -> Void
+    private var hotKeyRef: EventHotKeyRef? = nil
+    private var handlerRef: EventHandlerRef? = nil
+
+    init?(onEscape: @escaping () -> Void) {
+        self.onEscape = onEscape
+        var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        let handlerStatus = InstallEventHandler(
+            GetApplicationEventTarget(),
+            { _, event, userData -> OSStatus in
+                guard let event, let userData else { return OSStatus(eventNotHandledErr) }
+                var keyID = EventHotKeyID()
+                GetEventParameter(
+                    event,
+                    EventParamName(kEventParamDirectObject),
+                    EventParamType(typeEventHotKeyID),
+                    nil,
+                    MemoryLayout<EventHotKeyID>.size,
+                    nil,
+                    &keyID
+                )
+                guard keyID.signature == CountdownEscapeHotkey.signature,
+                      keyID.id == CountdownEscapeHotkey.hotKeyID else { return noErr }
+                Unmanaged<CountdownEscapeHotkey>.fromOpaque(userData).takeUnretainedValue().onEscape()
+                return noErr
+            },
+            1,
+            &eventType,
+            Unmanaged.passUnretained(self).toOpaque(),
+            &handlerRef
+        )
+        guard handlerStatus == noErr else { return nil }
+
+        var ref: EventHotKeyRef?
+        // 独占注册：倒计时期间其它 App 的 Esc 热键不会一起触发；若别人已独占 Esc 则注册失败回退到本地监听/点击
+        let registerStatus = RegisterEventHotKey(
+            UInt32(kVK_Escape),
+            0,
+            EventHotKeyID(signature: Self.signature, id: Self.hotKeyID),
+            GetApplicationEventTarget(),
+            OptionBits(kEventHotKeyExclusive),
+            &ref
+        )
+        guard registerStatus == noErr, let ref else {
+            if let handlerRef { RemoveEventHandler(handlerRef) }
+            self.handlerRef = nil
+            return nil
+        }
+        hotKeyRef = ref
+    }
+
+    deinit { stop() }
+
+    func stop() {
+        if let hotKeyRef {
+            UnregisterEventHotKey(hotKeyRef)
+            self.hotKeyRef = nil
+        }
+        if let handlerRef {
+            RemoveEventHandler(handlerRef)
+            self.handlerRef = nil
+        }
+    }
 }
 
 /// 倒计时面板内容：数字每次变化给一个轻微的缩放 + 淡入反馈。

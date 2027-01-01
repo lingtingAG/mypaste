@@ -830,20 +830,21 @@ private enum HotkeyKind {
     case pin
     case fullScreen
     case record
+    case fullRecord
 }
 
 /// 设置窗口的五个分页
 enum PreferencesPage: Int, CaseIterable {
     case hotkeys
     case capture
+    case recording
     case system
     case usage
-    case recording
 
     var title: String {
         switch self {
         case .hotkeys: return "快捷键"
-        case .capture: return "截图与保存"
+        case .capture: return "截图"
         case .system: return "系统"
         case .usage: return "使用说明"
         case .recording: return "录屏"
@@ -856,7 +857,7 @@ enum PreferencesPage: Int, CaseIterable {
         case .capture: return "所有图片只在本机处理，不联网、不上传"
         case .system: return "主题外观、开机启动与屏幕录制权限"
         case .usage: return "与说明文档同序：全局快捷键 → 截图编辑器 → 贴图窗口 → 注意事项"
-        case .recording: return "分辨率、开始前倒计时与快捷键；录制期间菜单栏显示红点与已录时长"
+        case .recording: return "框选或全屏录制，可设保存位置、分辨率与倒计时；录制期间菜单栏显示红点与已录时长"
         }
     }
 
@@ -883,10 +884,13 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
     private var fullScreenRecorder: ShortcutRecorderButton?
     /// internal：回归测试需要模拟录制完成
     private(set) var recordRecorder: ShortcutRecorderButton?
+    private(set) var fullRecordRecorder: ShortcutRecorderButton?
     /// 快捷键冲突与注册失败提示：快捷键页与录屏页各有一份
     private var hotkeyWarningLabels: [NSTextField] = []
     private var resolutionPopup: NSPopUpButton?
     private var recordDelayPopup: NSPopUpButton?
+    private var recordMenuBarSwitch: SettingsSwitch?
+    private var recordFolderLabel: NSTextField?
     private var soundSwitch: SettingsSwitch?
     private var magnifierSwitch: SettingsSwitch?
     private var autoSaveSwitch: SettingsSwitch?
@@ -1321,8 +1325,14 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
 
     private func makeRecordingRows() -> [NSView] {
         let record = ShortcutRecorderButton(shortcut: settings.recordShortcut)
+        record.toolTip = "进入框选选择录制范围，选好后按倒计时开录；录制或倒计时中按下会停止或取消"
         recordRecorder = record
         record.onRecord = { [weak self] shortcut in self?.setShortcut(shortcut, kind: .record) }
+
+        let fullRecord = ShortcutRecorderButton(shortcut: settings.fullRecordShortcut)
+        fullRecord.toolTip = "录制鼠标所在的整块屏幕；录制或倒计时中按下会停止或取消"
+        fullRecordRecorder = fullRecord
+        fullRecord.onRecord = { [weak self] shortcut in self?.setShortcut(shortcut, kind: .fullRecord) }
 
         let warning = makeHotkeyWarningLabel()
 
@@ -1346,12 +1356,49 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         delayPopup.toolTip = "倒计时期间按 Esc 或点击倒计时取消；再按一次录屏快捷键也会取消"
         self.recordDelayPopup = delayPopup
 
+        let menuBarSwitch = makeSwitch(state: settings.recordIncludeMenuBar) { [weak self] isOn in
+            self?.settings.recordIncludeMenuBar = isOn
+        }
+        menuBarSwitch.setAccessibilityLabel("录制系统菜单栏")
+        menuBarSwitch.toolTip = "开启后菜单栏进入录制画面，菜单栏上的红点计时也会出现在成片里"
+        self.recordMenuBarSwitch = menuBarSwitch
+
+        let recordFolder = NSTextField(labelWithString: displayPath(settings.recordSaveDirectory))
+        recordFolder.font = NSFont.systemFont(ofSize: 13, weight: .regular)
+        recordFolder.textColor = PrefsTheme.secondaryText
+        recordFolder.lineBreakMode = .byTruncatingMiddle
+        recordFolder.maximumNumberOfLines = 1
+        recordFolder.translatesAutoresizingMaskIntoConstraints = false
+        recordFolder.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        recordFolder.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        recordFolderLabel = recordFolder
+
+        let resetRecordFolder = SettingsButton(
+            title: "恢复默认",
+            style: .secondary,
+            target: self,
+            action: #selector(resetRecordFolder)
+        )
+        let chooseRecordFolder = SettingsButton(
+            title: "选择…",
+            style: .secondary,
+            target: self,
+            action: #selector(chooseRecordFolder)
+        )
+        let recordFolderStack = NSStackView(views: [recordFolder, resetRecordFolder, chooseRecordFolder])
+        recordFolderStack.orientation = .horizontal
+        recordFolderStack.alignment = .centerY
+        recordFolderStack.spacing = 10
+
         let card = SettingsCardView()
-        card.addRow(makeRow(title: "开始 / 停止录屏", control: record))
+        card.addRow(makeRow(title: "框选录屏", control: record))
+        card.addRow(makeRow(title: "全屏录屏", control: fullRecord))
+        card.addRow(makeRow(title: "保存位置", control: recordFolderStack))
         card.addRow(makeRow(title: "分辨率", control: resolutionPopup))
         card.addRow(makeRow(title: "开始前倒计时", control: delayPopup))
+        card.addRow(makeRow(title: "录制系统菜单栏", control: menuBarSwitch))
 
-        let hint = NSTextField(wrappingLabelWithString: "录制鼠标所在的屏幕，不录音频；文件存到「截图与保存」里的保存位置。")
+        let hint = NSTextField(wrappingLabelWithString: "框选录屏支持拖框、点选窗口与手柄微调，Return 或双击确认，Esc 取消；确认后按上方倒计时开录。MP4 存到上方「保存位置」（默认 ~/Movies/MyPaste），与截图目录分开，不录音频。默认不录系统菜单栏（红点计时也不进成片）。")
         hint.font = NSFont.systemFont(ofSize: 11, weight: .regular)
         hint.textColor = PrefsTheme.secondaryText
         hint.preferredMaxLayoutWidth = Self.contentWidth - 32
@@ -1359,7 +1406,7 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         return [card, warning, hint]
     }
 
-    // MARK: - 截图与保存
+    // MARK: - 截图
 
     private func makeCaptureRows() -> [NSView] {
         let sound = makeSwitch(state: settings.playSound) { [weak self] isOn in
@@ -1565,9 +1612,10 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         // 01 全局快捷键：键帽实时读取当前设置
         let globalItems: [(key: String, name: String)] = [
             (settings.captureShortcut.displayString, "区域截图"),
-            (settings.pinShortcut.displayString, "贴图剪贴板"),
             (settings.fullScreenShortcut.displayString, "全屏截图到剪贴板"),
-            (settings.recordShortcut.displayString, "开始 / 停止录屏"),
+            (settings.recordShortcut.displayString, "框选 / 停止录屏"),
+            (settings.fullRecordShortcut.displayString, "全屏 / 停止录屏"),
+            (settings.pinShortcut.displayString, "贴图剪贴板"),
         ]
         let globalGrid = UsageGridView(items: globalItems, columns: 3, keycapWidth: 58, totalWidth: width)
         usageGlobalGrid = globalGrid
@@ -1759,8 +1807,8 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         ("隐藏与删除", "「隐藏贴图」只是把贴图收起来，可从菜单栏「贴图管理 › 显示全部贴图」恢复；「删除贴图」（含 ⌘W、双击）会彻底移除，不可恢复。"),
         ("贴图与历史", "贴图原图单独存在本机，重启应用后仍会恢复；删除或清理历史记录不会影响仍打开的贴图。无选区时按 ⌘P 会提示先选择区域。"),
         ("取色器", "从菜单栏进入取色器后单击屏幕即可复制颜色，Esc 退出；截图中也可随时按 ⌘L 复制鼠标位置颜色。"),
-        ("标注与涂鸦", "移动工具下点击已提交标注可改颜色、粗细与位置；马赛克可在工具栏或「截图与保存」设置中切换像素马赛克 / 彩色涂鸦。文字 Enter 换行，⌘Enter 确认。"),
-        ("选区与倒计时", "已有标注时不能改选区，要换区域请按 Esc 重新截图；倒计时期间保持应用在前台按 Esc 取消，或直接点击屏幕上的倒计时取消。")
+        ("标注与涂鸦", "移动工具下点击已提交标注可改颜色、粗细与位置；马赛克可在工具栏或「截图」设置中切换像素马赛克 / 彩色涂鸦。文字 Enter 换行，⌘Enter 确认。"),
+        ("选区与倒计时", "已有标注时不能改选区，要换区域请按 Esc 重新截图；倒计时期间按 Esc 或点击倒计时都可取消。")
     ]
 
     private func displayPath(_ url: URL) -> String {
@@ -1825,9 +1873,10 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         usageIntroLabel?.stringValue = makeUsageIntroText()
         usageGlobalGrid?.updateKeys([
             settings.captureShortcut.displayString,
-            settings.pinShortcut.displayString,
             settings.fullScreenShortcut.displayString,
             settings.recordShortcut.displayString,
+            settings.fullRecordShortcut.displayString,
+            settings.pinShortcut.displayString,
         ])
         themePicker?.setSelected(settings.interfaceTheme)
         if let popup = mosaicModePopup {
@@ -1844,10 +1893,13 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         pinRecorder?.shortcut = settings.pinShortcut
         fullScreenRecorder?.shortcut = settings.fullScreenShortcut
         recordRecorder?.shortcut = settings.recordShortcut
+        fullRecordRecorder?.shortcut = settings.fullRecordShortcut
         soundSwitch?.isOn = settings.playSound
         magnifierSwitch?.isOn = settings.showMagnifier
         autoSaveSwitch?.isOn = settings.autoSave
+        recordMenuBarSwitch?.isOn = settings.recordIncludeMenuBar
         folderLabel?.stringValue = displayPath(settings.saveDirectory)
+        refreshRecordFolderLabel()
         if let popup = historyPopup {
             if let index = popup.itemArray.firstIndex(where: { $0.tag == settings.historyLimit }) {
                 popup.selectItem(at: index)
@@ -1917,13 +1969,15 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         let others: [Shortcut]
         switch kind {
         case .capture:
-            others = [settings.pinShortcut, settings.fullScreenShortcut, settings.recordShortcut]
+            others = [settings.pinShortcut, settings.fullScreenShortcut, settings.recordShortcut, settings.fullRecordShortcut]
         case .pin:
-            others = [settings.captureShortcut, settings.fullScreenShortcut, settings.recordShortcut]
+            others = [settings.captureShortcut, settings.fullScreenShortcut, settings.recordShortcut, settings.fullRecordShortcut]
         case .fullScreen:
-            others = [settings.captureShortcut, settings.pinShortcut, settings.recordShortcut]
+            others = [settings.captureShortcut, settings.pinShortcut, settings.recordShortcut, settings.fullRecordShortcut]
         case .record:
-            others = [settings.captureShortcut, settings.pinShortcut, settings.fullScreenShortcut]
+            others = [settings.captureShortcut, settings.pinShortcut, settings.fullScreenShortcut, settings.fullRecordShortcut]
+        case .fullRecord:
+            others = [settings.captureShortcut, settings.pinShortcut, settings.fullScreenShortcut, settings.recordShortcut]
         }
         guard !others.contains(shortcut) else {
             NSSound.beep()
@@ -1937,6 +1991,7 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         case .pin: settings.pinShortcut = shortcut
         case .fullScreen: settings.fullScreenShortcut = shortcut
         case .record: settings.recordShortcut = shortcut
+        case .fullRecord: settings.fullRecordShortcut = shortcut
         }
         // 快捷键写成功后立刻刷新使用说明：说明里引用的就是当前快捷键
         syncState()
@@ -2058,6 +2113,37 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         }
     }
 
+    @objc private func chooseRecordFolder() {
+        guard let window else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        let current = settings.recordSaveDirectory
+        if FileManager.default.fileExists(atPath: current.path) {
+            panel.directoryURL = current
+        } else {
+            panel.directoryURL = current.deletingLastPathComponent()
+        }
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let url = panel.url else { return }
+            self?.settings.recordSaveDirectory = url
+            self?.refreshRecordFolderLabel()
+        }
+    }
+
+    @objc private func resetRecordFolder() {
+        settings.resetRecordSaveDirectory()
+        refreshRecordFolderLabel()
+    }
+
+    private func refreshRecordFolderLabel() {
+        let url = settings.recordSaveDirectory
+        recordFolderLabel?.stringValue = displayPath(url)
+        recordFolderLabel?.toolTip = url.path
+    }
+
     @objc private func openPermissionSettings() {
         ScreenPermission.openSystemSettings()
     }
@@ -2067,6 +2153,7 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         settings.pinShortcut = .pin
         settings.fullScreenShortcut = .fullScreen
         settings.recordShortcut = .record
+        settings.fullRecordShortcut = .fullRecord
         syncState()
         applyHotkeys()
     }

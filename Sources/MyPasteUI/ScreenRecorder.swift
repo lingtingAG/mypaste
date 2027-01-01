@@ -6,7 +6,7 @@ import ScreenCaptureKit
 @MainActor
 protocol ScreenRecording: AnyObject {
     var onFinished: (@MainActor (Result<URL, Error>) -> Void)? { get set }
-    func start(on screen: NSScreen, to url: URL, resolution: RecordingResolution) async throws
+    func start(on screen: NSScreen, sourceRect: CGRect?, to url: URL, resolution: RecordingResolution, includeMenuBar: Bool) async throws
     func stop()
 }
 
@@ -24,7 +24,7 @@ final class ScreenRecorder: NSObject, ScreenRecording {
     private var isStopping = false
 
     /// 开始录制 `screen`，文件写到 `url`。
-    func start(on screen: NSScreen, to url: URL, resolution: RecordingResolution) async throws {
+    func start(on screen: NSScreen, sourceRect requestedSourceRect: CGRect?, to url: URL, resolution: RecordingResolution, includeMenuBar: Bool) async throws {
         guard ScreenPermission.isGranted else { throw ScreenCaptureError.permissionDenied }
         guard let displayID = screen.mpDisplayID else { throw ScreenCaptureError.displayNotFound }
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
@@ -32,14 +32,27 @@ final class ScreenRecorder: NSObject, ScreenRecording {
             throw ScreenCaptureError.displayNotFound
         }
 
-        let size = resolution.pixelSize(screenSize: screen.frame.size, scale: screen.backingScaleFactor)
+        let filter = SCContentFilter(display: display, excludingWindows: [])
+        // 关闭时排除菜单栏（菜单栏红点计时也不进成片）；开启时保留菜单栏
+        filter.includeMenuBar = includeMenuBar
+
+        let sourceRect = RecordingRegion.resolvedSourceRect(requested: requestedSourceRect, contentRect: filter.contentRect)
+        if requestedSourceRect != nil {
+            guard let sourceRect, !sourceRect.isNull, sourceRect.width >= 2, sourceRect.height >= 2 else {
+                throw ScreenCaptureError.captureFailed("录制选区超出当前可采集的画面范围，请重新框选")
+            }
+        }
+        let captureSize = sourceRect?.size ?? filter.contentRect.size
+        let size = resolution.pixelSize(screenSize: captureSize, scale: CGFloat(filter.pointPixelScale))
         let configuration = SCStreamConfiguration()
         configuration.width = size.width
         configuration.height = size.height
+        if let sourceRect {
+            configuration.sourceRect = sourceRect
+        }
         configuration.minimumFrameInterval = CMTime(value: 1, timescale: 60)
         configuration.showsCursor = true
-        // 缩小档位要系统缩放画面；原始像素不缩放，逐像素对应屏幕
-        configuration.scalesToFit = !size.isNative
+        // 显示流把过滤器内容映射到 width/height 输出（scalesToFit 仅作用于独立窗口流）
         configuration.preservesAspectRatio = true
         configuration.captureResolution = .best
 
@@ -48,7 +61,7 @@ final class ScreenRecorder: NSObject, ScreenRecording {
 
         let output = SCRecordingOutput(configuration: recordingConfiguration, delegate: self)
         let stream = SCStream(
-            filter: SCContentFilter(display: display, excludingWindows: []),
+            filter: filter,
             configuration: configuration,
             delegate: nil
         )

@@ -250,19 +250,21 @@ public enum DebugSnapshots {
         settings.captureShortcut = .capture
         settings.pinShortcut = .pin
         settings.fullScreenShortcut = .fullScreen
+        settings.recordShortcut = .record
+        settings.fullRecordShortcut = .fullRecord
         let controller = PreferencesWindowController(settings: settings, onHotkeysChanged: { [] })
-        // 五个分页各出一张：侧边栏选中态、卡片与控件在每个分页都要成立
-        let names = [
-            "08-preferences.png",
-            "08b-preferences-capture.png",
-            "08c-preferences-system.png",
-            "08d-preferences-usage.png",
-            "08e-preferences-recording.png",
+        // 五个分页各出一张：显式绑定页面与文件名，调整分页顺序后文件名仍与内容一致
+        let pages: [(page: PreferencesPage, name: String)] = [
+            (.hotkeys, "08-preferences.png"),
+            (.capture, "08b-preferences-capture.png"),
+            (.system, "08c-preferences-system.png"),
+            (.usage, "08d-preferences-usage.png"),
+            (.recording, "08e-preferences-recording.png"),
         ]
-        for (index, name) in names.enumerated() {
-            guard let view = controller.makeSnapshotContentView(pageIndex: index),
+        for entry in pages {
+            guard let view = controller.makeSnapshotContentView(pageIndex: entry.page.rawValue),
                   let image = cache(view: view) else { continue }
-            try write(image, name: name, to: directory, outputs: &outputs)
+            try write(image, name: entry.name, to: directory, outputs: &outputs)
         }
         defaults.removePersistentDomain(forName: suiteName)
     }
@@ -460,7 +462,7 @@ public enum DebugSnapshots {
     @MainActor
     private static func preferencesFullUsageView() -> CGImage? {
         let controller = PreferencesWindowController(settings: AppSettings.shared, onHotkeysChanged: { [] })
-        guard let document = controller.pageDocumentViewForSnapshot(pageIndex: 3),
+        guard let document = controller.pageDocumentViewForSnapshot(pageIndex: PreferencesPage.usage.rawValue),
               let docImage = cache(view: document) else { return nil }
         let size = document.bounds.size
         return OffscreenRenderer.render(size: size, scale: 2, draw: { context in

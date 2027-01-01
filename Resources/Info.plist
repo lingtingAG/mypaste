@@ -35,7 +35,7 @@
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
     <key>NSScreenCaptureUsageDescription</key>
-    <string>MyPaste 需要截取屏幕内容以提供截图、贴图取色与本机标注功能，所有图像仅在本机处理。</string>
+    <string>MyPaste 需要截取或录制屏幕内容以提供截图、录屏、贴图取色与本机标注功能，所有图像与录像仅在本机处理。</string>
     <key>CFBundleURLTypes</key>
     <array>
         <dict>

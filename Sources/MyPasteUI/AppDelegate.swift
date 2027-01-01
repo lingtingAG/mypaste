@@ -83,22 +83,28 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let tracker = ConfirmedWriteTracker.shared
         let failures = tracker.failureCount
-        if !tracker.hasPending, !pinBoard.hasUnsavedPins, pinBoard.persist() { return .terminateNow }
+        if recording.phase == .countingDown || recording.isSelectingRegion { recording.stop() }
+        let recordingNeedsFinish = recording.phase != .idle
+        if !recordingNeedsFinish, !tracker.hasPending, !pinBoard.hasUnsavedPins, pinBoard.persist() { return .terminateNow }
         Task { @MainActor [weak self] in
             guard let self else {
                 NSApp.reply(toApplicationShouldTerminate: true)
                 return
             }
+            // 先等录屏停流并写完 MP4（startCapture 途中也会等它落地后停掉），再确认其它写盘
+            let recordingStopped = recordingNeedsFinish ? await self.recording.stopForTermination(timeout: 5) : true
             let finished = await tracker.waitUntilIdle(timeout: 8)
             let saved = self.pinBoard.persist()
-            if finished, !tracker.hasPending, tracker.failureCount == failures, saved, !self.pinBoard.hasUnsavedPins {
+            if recordingStopped, finished, !tracker.hasPending, tracker.failureCount == failures, saved, !self.pinBoard.hasUnsavedPins {
                 NSApp.reply(toApplicationShouldTerminate: true)
                 return
             }
             let alert = NSAlert()
             alert.alertStyle = .warning
-            alert.messageText = tracker.hasPending ? "仍有文件正在写入" : "有文件未能保存"
-            alert.informativeText = "现在退出可能丢失刚确认的贴图或保存。可以取消退出并检查保存结果，或仍要退出。"
+            alert.messageText = !recordingStopped ? "录屏文件尚未写完" : (tracker.hasPending ? "仍有文件正在写入" : "有文件未能保存")
+            alert.informativeText = !recordingStopped
+                ? "录屏还没停流并写完文件。可以取消退出后手动停止录屏，或仍要退出（未写完的部分可能无法播放）。"
+                : "现在退出可能丢失刚确认的贴图或保存。可以取消退出并检查保存结果，或仍要退出。"
             alert.addButton(withTitle: "取消退出")
             alert.addButton(withTitle: "仍要退出")
             NSApp.activate()
@@ -109,7 +115,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
-        // 尽力收尾：退出前让系统把文件写完，但进程随即结束，录制中的文件可能不完整
+        // 兜底停录：正常退出已在 applicationShouldTerminate 等到文件定稿
         recording.stop()
         pinBoard.persist()
     }
@@ -371,16 +377,19 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
 
         closeStatusMenus()
         let isStack = settings.interfaceTheme == .stack
+        var captureItems: [StatusMenuItemModel] = [
+            StatusMenuItemModel(id: "capture", title: "截图", symbol: "viewfinder", shortcut: settings.captureShortcut.displayString) { [weak self] in self?.captureRegion() },
+            StatusMenuItemModel(id: "fullscreen", title: "全屏截图", symbol: "rectangle.dashed", shortcut: settings.fullScreenShortcut.displayString) { [weak self] in self?.captureFullScreen() },
+        ]
+        captureItems.append(contentsOf: recordingMenuModels())
+        captureItems.append(contentsOf: [
+            StatusMenuItemModel(id: "picker", title: "取色器", symbol: "eyedropper") { [weak self] in self?.openColorPicker() },
+            StatusMenuItemModel(id: "delay", title: "截图倒计时", symbol: "timer", submenuKey: "delay"),
+        ])
         let sections = [
             StatusMenuSectionModel(
                 title: isStack ? "常用" : "截图与取色",
-                items: [
-                    StatusMenuItemModel(id: "capture", title: "截图", symbol: "viewfinder", shortcut: settings.captureShortcut.displayString) { [weak self] in self?.captureRegion() },
-                    StatusMenuItemModel(id: "fullscreen", title: "全屏截图", symbol: "rectangle.dashed", shortcut: settings.fullScreenShortcut.displayString) { [weak self] in self?.captureFullScreen() },
-                    StatusMenuItemModel(id: "record", title: recording.phase == .recording ? "停止录屏" : "开始录屏", symbol: recording.phase == .recording ? "stop.circle" : "record.circle", shortcut: settings.recordShortcut.displayString) { [weak self] in self?.toggleRecording() },
-                    StatusMenuItemModel(id: "picker", title: "取色器", symbol: "eyedropper") { [weak self] in self?.openColorPicker() },
-                    StatusMenuItemModel(id: "delay", title: "截图倒计时", symbol: "timer", submenuKey: "delay"),
-                ]
+                items: captureItems
             ),
             StatusMenuSectionModel(
                 title: "贴图",
@@ -455,14 +464,31 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             action: #selector(captureFullScreen),
             shortcut: settings.fullScreenShortcut.displayString
         )
+        if isRecordingFlowActive {
+            addMenuItem(
+                to: menu,
+                title: recording.phase == .recording ? "停止录屏" : "取消录屏",
+                symbol: "stop.circle",
+                action: #selector(stopRecordingFlow),
+                shortcut: ""
+            )
+        } else {
+            addMenuItem(
+                to: menu,
+                title: "框选录屏",
+                symbol: "crop",
+                action: #selector(toggleRegionRecording),
+                shortcut: settings.recordShortcut.displayString
+            )
+            addMenuItem(
+                to: menu,
+                title: "全屏录屏",
+                symbol: "record.circle",
+                action: #selector(toggleRecording),
+                shortcut: settings.fullRecordShortcut.displayString
+            )
+        }
         addMenuItem(to: menu, title: "取色器", symbol: "eyedropper", action: #selector(openColorPicker))
-        addMenuItem(
-            to: menu,
-            title: recording.phase == .recording ? "停止录屏" : "开始录屏",
-            symbol: recording.phase == .recording ? "stop.circle" : "record.circle",
-            action: #selector(toggleRecording),
-            shortcut: settings.recordShortcut.displayString
-        )
         let delayItem = NSMenuItem(title: "截图倒计时", action: nil, keyEquivalent: "")
         let delayMenu = NSMenu()
         for (title, seconds) in [("立即", 0), ("3 秒", 3), ("5 秒", 5)] {
@@ -619,9 +645,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             failures.append("全屏截图 \(settings.fullScreenShortcut.displayString)")
         }
         if hotKeyCenter.register(settings.recordShortcut, handler: { [weak self] in
+            Task { @MainActor in self?.toggleRegionRecording() }
+        }) == nil {
+            failures.append("框选录屏 \(settings.recordShortcut.displayString)")
+        }
+        if hotKeyCenter.register(settings.fullRecordShortcut, handler: { [weak self] in
             Task { @MainActor in self?.toggleRecording() }
         }) == nil {
-            failures.append("录屏 \(settings.recordShortcut.displayString)")
+            failures.append("全屏录屏 \(settings.fullRecordShortcut.displayString)")
         }
         hotKeyFailures = failures
         if !failures.isEmpty {
@@ -746,8 +777,50 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         ScreenPermission.openSystemSettings()
     }
 
+    private var isRecordingFlowActive: Bool {
+        recording.phase != .idle || recording.isSelectingRegion
+    }
+
+    private func recordingMenuModels() -> [StatusMenuItemModel] {
+        if isRecordingFlowActive {
+            return [
+                StatusMenuItemModel(
+                    id: "recordStop",
+                    title: recording.phase == .recording ? "停止录屏" : "取消录屏",
+                    symbol: "stop.circle",
+                    shortcut: ""
+                ) { [weak self] in self?.stopRecordingFlow() }
+            ]
+        }
+        return [
+            StatusMenuItemModel(
+                id: "recordRegion",
+                title: "框选录屏",
+                symbol: "crop",
+                shortcut: settings.recordShortcut.displayString
+            ) { [weak self] in self?.toggleRegionRecording() },
+            StatusMenuItemModel(
+                id: "recordFull",
+                title: "全屏录屏",
+                symbol: "record.circle",
+                shortcut: settings.fullRecordShortcut.displayString
+            ) { [weak self] in self?.toggleRecording() },
+        ]
+    }
+
+    @objc private func toggleRegionRecording() {
+        closeStatusMenus()
+        recording.toggleRegion()
+    }
+
     @objc private func toggleRecording() {
+        closeStatusMenus()
         recording.toggle()
+    }
+
+    @objc private func stopRecordingFlow() {
+        closeStatusMenus()
+        recording.stop()
     }
 
     @objc private func showAbout() {

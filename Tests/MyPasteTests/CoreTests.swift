@@ -1230,6 +1230,13 @@ final class CoreTests: XCTestCase {
         let custom = Shortcut(keyCode: 40, modifiers: UInt32(cmdKey))
         settings.recordShortcut = custom
         XCTAssertEqual(AppSettings(defaults: defaults).recordShortcut, custom)
+
+        XCTAssertEqual(Shortcut.fullRecord.displayString, "⌥F2")
+        XCTAssertEqual(AppSettings(defaults: defaults).fullRecordShortcut, .fullRecord)
+        let customFull = Shortcut(keyCode: 42, modifiers: UInt32(cmdKey))
+        settings.fullRecordShortcut = customFull
+        XCTAssertEqual(AppSettings(defaults: defaults).fullRecordShortcut, customFull)
+        XCTAssertEqual(settings.recordShortcut, custom, "全屏录屏快捷键持久化不影响框选录屏快捷键")
     }
 
     // MARK: - 录屏：分辨率档位、时长文本、设置
@@ -1327,6 +1334,68 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(settings.recordingResolution, .native, "未知档位回落到原始分辨率")
     }
 
+    func testRecordIncludeMenuBarDefaultsOffAndPersists() throws {
+        let suite = "com.mypaste.tests.recordIncludeMenuBar"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let settings = AppSettings(defaults: defaults)
+        XCTAssertFalse(settings.recordIncludeMenuBar, "录屏默认不包含系统菜单栏")
+        settings.recordIncludeMenuBar = true
+        XCTAssertTrue(AppSettings(defaults: defaults).recordIncludeMenuBar)
+        settings.recordIncludeMenuBar = false
+        XCTAssertFalse(AppSettings(defaults: defaults).recordIncludeMenuBar)
+    }
+
+    func testRecordingRegionSourceRectClampsToContentRect() {
+        let contentRect = CGRect(x: 0, y: 25, width: 1440, height: 875)
+        XCTAssertNil(RecordingRegion.resolvedSourceRect(requested: nil, contentRect: contentRect))
+
+        let inside = CGRect(x: 100, y: 100, width: 500, height: 300)
+        XCTAssertEqual(RecordingRegion.resolvedSourceRect(requested: inside, contentRect: contentRect), inside)
+
+        let crossingMenuBar = CGRect(x: 100, y: 10, width: 200, height: 100)
+        XCTAssertEqual(
+            RecordingRegion.resolvedSourceRect(requested: crossingMenuBar, contentRect: contentRect),
+            CGRect(x: 100, y: 25, width: 200, height: 85),
+            "排除菜单栏时选区跨进菜单栏的部分应被裁掉"
+        )
+
+        let onlyMenuBar = CGRect(x: 100, y: 0, width: 200, height: 20)
+        let outside = RecordingRegion.resolvedSourceRect(requested: onlyMenuBar, contentRect: contentRect)
+        XCTAssertTrue(outside == nil || outside == .zero, "完全落在菜单栏内的选区不应得到非空区域")
+
+        let offScreen = CGRect(x: 5000, y: 5000, width: 100, height: 100)
+        let outsideScreen = RecordingRegion.resolvedSourceRect(requested: offScreen, contentRect: contentRect)
+        XCTAssertTrue(outsideScreen == nil || outsideScreen == .zero)
+    }
+
+    func testRecordSaveDirectoryDefaultResetAndIndependence() throws {
+        let suite = "com.mypaste.tests.recordSaveDirectory"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let settings = AppSettings(defaults: defaults)
+        let defaultURL = AppSettings.defaultRecordSaveDirectory
+        XCTAssertEqual(defaultURL.lastPathComponent, "MyPaste")
+        XCTAssertEqual(defaultURL.deletingLastPathComponent().lastPathComponent, "Movies", "录屏默认放在系统影片目录的 MyPaste 子目录")
+        XCTAssertEqual(settings.recordSaveDirectory.path, defaultURL.path)
+        XCTAssertNotEqual(settings.recordSaveDirectory.path, settings.saveDirectory.path)
+
+        settings.saveDirectory = URL(fileURLWithPath: "/tmp/shot-only", isDirectory: true)
+        XCTAssertEqual(settings.recordSaveDirectory.path, defaultURL.path, "改截图目录不影响录屏默认地址")
+
+        let custom = URL(fileURLWithPath: "/tmp/custom-rec", isDirectory: true)
+        settings.recordSaveDirectory = custom
+        XCTAssertEqual(AppSettings(defaults: defaults).recordSaveDirectory.path, custom.path)
+        XCTAssertEqual(settings.saveDirectory.path, "/tmp/shot-only", "改录屏目录不影响截图目录")
+
+        settings.resetRecordSaveDirectory()
+        XCTAssertEqual(settings.recordSaveDirectory.path, defaultURL.path)
+        XCTAssertEqual(AppSettings(defaults: defaults).recordSaveDirectory.path, defaultURL.path)
+        XCTAssertEqual(settings.saveDirectory.path, "/tmp/shot-only", "恢复默认录屏目录不影响截图目录")
+    }
+
     // MARK: - v1.1: secure writes, save formats, tool memory
 
     func testSecureFileWriterRestrictsFileAndDirectoryPermissions() throws {
@@ -1359,6 +1428,19 @@ final class CoreTests: XCTestCase {
         try SecureFileWriter.ensureDirectory(at: dir)
         let perms = try XCTUnwrap(fm.attributesOfItem(atPath: dir.path)[.posixPermissions] as? NSNumber)
         XCTAssertEqual(perms.intValue, 0o755)
+    }
+
+    func testSecureFileWriterEnsureDirectoryRejectsFileAtPath() throws {
+        let fm = FileManager.default
+        let file = fm.temporaryDirectory
+            .appendingPathComponent("MyPasteSecureFile-\(UUID().uuidString)")
+        try Data("occupied".utf8).write(to: file)
+        defer { try? fm.removeItem(at: file) }
+
+        XCTAssertThrowsError(try SecureFileWriter.ensureDirectory(at: file), "同名普通文件不能被当作已存在的目录")
+        var isDir: ObjCBool = false
+        XCTAssertTrue(fm.fileExists(atPath: file.path, isDirectory: &isDir))
+        XCTAssertFalse(isDir.boolValue, "失败时不得覆盖或删掉原文件")
     }
 
     func testHistoryStoreWritesPrivateFilesAndDirectory() throws {

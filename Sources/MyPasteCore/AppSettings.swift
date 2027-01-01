@@ -80,6 +80,7 @@ public final class AppSettings {
             prefix + "captureDelaySeconds": 0,
             prefix + "recordDelaySeconds": 0,
             prefix + "recordingResolution": RecordingResolution.native.rawValue,
+            prefix + "recordIncludeMenuBar": false,
             Key.mosaicMode: MosaicMode.doodle.rawValue,
             Key.mosaicLineWidth: 8.0,
             Key.interfaceTheme: InterfaceTheme.viewfinder.rawValue,
@@ -105,6 +106,11 @@ public final class AppSettings {
     public var recordShortcut: Shortcut {
         get { shortcut(forKey: "recordShortcut") ?? .record }
         set { setShortcut(newValue, forKey: "recordShortcut") }
+    }
+
+    public var fullRecordShortcut: Shortcut {
+        get { shortcut(forKey: "fullRecordShortcut") ?? .fullRecord }
+        set { setShortcut(newValue, forKey: "fullRecordShortcut") }
     }
 
     public var playSound: Bool {
@@ -268,6 +274,12 @@ public final class AppSettings {
         set { set(newValue.rawValue, key: "recordingResolution") }
     }
 
+    /// 录屏画面是否包含系统菜单栏：默认 false，排除菜单栏后菜单栏上的红点计时也不会进成片。
+    public var recordIncludeMenuBar: Bool {
+        get { defaults.bool(forKey: prefix + "recordIncludeMenuBar") }
+        set { set(newValue, key: "recordIncludeMenuBar") }
+    }
+
     /// 同时保留的贴图数量上限。到达上限时由用户选择替换哪一张，或取消本次贴图。
     public var pinLimit: Int {
         get { max(5, min(100, defaults.integer(forKey: prefix + "pinLimit"))) }
@@ -290,6 +302,32 @@ public final class AppSettings {
         let pictures = FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser
         return pictures.appendingPathComponent("MyPaste", isDirectory: true)
+    }
+
+    /// 录屏默认保存目录：系统影片目录下的 `MyPaste`（`~/Movies/MyPaste`），与截图保存目录分开。
+    public static var defaultRecordSaveDirectory: URL {
+        let movies = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Movies", isDirectory: true)
+        return movies.appendingPathComponent("MyPaste", isDirectory: true)
+    }
+
+    /// 录屏保存目录：默认取 `defaultRecordSaveDirectory`，不跟随截图的 `saveDirectory`。
+    public var recordSaveDirectory: URL {
+        get {
+            if let raw = defaults.string(forKey: prefix + "recordSaveDirectory"), !raw.isEmpty {
+                return URL(fileURLWithPath: raw, isDirectory: true)
+            }
+            return Self.defaultRecordSaveDirectory
+        }
+        set {
+            set(newValue.path, key: "recordSaveDirectory")
+        }
+    }
+
+    /// 恢复录屏默认保存目录，只清除录屏自己的覆盖值，不动截图保存目录。
+    public func resetRecordSaveDirectory() {
+        defaults.removeObject(forKey: prefix + "recordSaveDirectory")
+        NotificationCenter.default.post(name: .myPasteSettingsDidChange, object: self)
     }
 
     public var hasCompletedWelcome: Bool {

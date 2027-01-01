@@ -17,10 +17,11 @@ public enum SecureFileWriter {
         try attributeSetter(url.path, [.posixPermissions: permissions])
     }
 
-    /// 只保证父目录存在；新建时用 0700，不改动用户通过 NSOpenPanel 选择的已有目录权限。
+    /// 只保证目录存在；新建时用 0700，不改动用户通过 NSOpenPanel 选择的已有目录权限。同名普通文件占用时报错。
     public static func ensureDirectory(at url: URL) throws {
         let fm = FileManager.default
-        guard !fm.fileExists(atPath: url.path) else { return }
+        var isDirectory: ObjCBool = false
+        if fm.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue { return }
         try fm.createDirectory(
             at: url,
             withIntermediateDirectories: true,
