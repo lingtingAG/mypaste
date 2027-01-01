@@ -13,7 +13,7 @@ enum CountdownOverlay {
     static func run(seconds: Int, screen: NSScreen? = nil, cancelHint: String? = nil) async -> Bool {
         guard seconds > 0 else { return true }
         let panel = makePanel(seconds: seconds, screen: screen, cancelHint: cancelHint)
-        let view = panel.contentView as? CountdownView
+        let view = (panel.contentView as? CountdownHostView)?.countdownView
         panel.orderFrontRegardless()
         var cancelled = false
         let escapeHotkey = CountdownEscapeHotkey { cancelled = true }
@@ -88,13 +88,14 @@ enum CountdownOverlay {
         let view = CountdownView(frame: CGRect(origin: .zero, size: size))
         view.seconds = seconds
         if let cancelHint { view.cancelHint = cancelHint }
-        view.autoresizingMask = [.width, .height]
-        panel.contentView = view
+        let host = CountdownHostView(countdownView: view, useMaterial: Material.usesGlass)
+        host.autoresizingMask = [.width, .height]
+        panel.contentView = host
         return panel
     }
 
     private static func update(_ panel: NSPanel, seconds: Int) {
-        (panel.contentView as? CountdownView)?.seconds = seconds
+        (panel.contentView as? CountdownHostView)?.countdownView.seconds = seconds
     }
 }
 
@@ -175,7 +176,47 @@ private final class CountdownEscapeHotkey {
 
 /// 倒计时面板内容：数字每次变化给一个轻微的缩放 + 淡入反馈。
 /// internal：回归测试要能直接驱动 `seconds` 检查动画。
-final class CountdownView: NSView {
+private final class CountdownHostView: NSView {
+    let countdownView: CountdownView
+    private let effectView = NSVisualEffectView()
+
+    init(countdownView: CountdownView, useMaterial: Bool) {
+        self.countdownView = countdownView
+        super.init(frame: .zero)
+        effectView.material = .menu
+        effectView.blendingMode = .behindWindow
+        effectView.state = .active
+        effectView.appearance = NSAppearance(named: .darkAqua)
+        effectView.wantsLayer = true
+        effectView.layer?.cornerRadius = UITheme.countdownCornerRadius
+        effectView.layer?.masksToBounds = true
+        effectView.translatesAutoresizingMaskIntoConstraints = false
+        effectView.isHidden = !useMaterial
+        countdownView.drawsPanelBackground = !useMaterial
+        countdownView.translatesAutoresizingMaskIntoConstraints = false
+
+        addSubview(effectView)
+        addSubview(countdownView)
+        NSLayoutConstraint.activate([
+            effectView.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+            effectView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            effectView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            effectView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
+
+            countdownView.topAnchor.constraint(equalTo: topAnchor),
+            countdownView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            countdownView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            countdownView.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+}
+
+final class CountdownView: NSView, MaterialPanelContent {
+    var drawsPanelBackground = true {
+        didSet { needsDisplay = true }
+    }
     var seconds: Int = 0 {
         didSet {
             needsDisplay = true
@@ -226,6 +267,17 @@ final class CountdownView: NSView {
         layer.transform = CATransform3DIdentity
         CATransaction.commit()
 
+        let fade = CAKeyframeAnimation(keyPath: "opacity")
+        if UITheme.Motion.reduceMotion {
+            // 减少动态效果：只保留轻微明暗提示，不做缩放振荡
+            fade.values = [0.65, 1.0]
+            fade.keyTimes = [0.0, 1.0]
+            fade.duration = UITheme.Motion.reducedCrossfade
+            fade.timingFunctions = [UITheme.Motion.easeOut]
+            layer.add(fade, forKey: "mypaste.countdown.opacity")
+            return
+        }
+
         // transform.scale 是仿射动画：这一层上不能再挂别的 transform 动画
         let scale = CAKeyframeAnimation(keyPath: "transform.scale")
         scale.values = [1.0, 0.82, 1.0]
@@ -234,7 +286,6 @@ final class CountdownView: NSView {
         scale.timingFunctions = [UITheme.Motion.easeOut, UITheme.Motion.easeOut]
         layer.add(scale, forKey: "mypaste.countdown.scale")
 
-        let fade = CAKeyframeAnimation(keyPath: "opacity")
         fade.values = [1.0, 0.35, 1.0]
         fade.keyTimes = [0.0, 0.45, 1.0]
         fade.duration = UITheme.Motion.micro
@@ -244,8 +295,14 @@ final class CountdownView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let bounds = self.bounds.insetBy(dx: 8, dy: 8)
-        NSColor(calibratedWhite: 0.08, alpha: 0.82).setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: 24, yRadius: 24).fill()
+        if drawsPanelBackground {
+            UITheme.countdownPanelFill.setFill()
+            NSBezierPath(
+                roundedRect: bounds,
+                xRadius: UITheme.countdownCornerRadius,
+                yRadius: UITheme.countdownCornerRadius
+            ).fill()
+        }
         let text = "\(seconds)" as NSString
         let font = NSFont.monospacedDigitSystemFont(ofSize: 72, weight: .bold)
         let attributes: [NSAttributedString.Key: Any] = [
@@ -260,7 +317,7 @@ final class CountdownView: NSView {
         let hint = cancelHint as NSString
         let hintAttributes: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 11, weight: .medium),
-            .foregroundColor: NSColor.white.withAlphaComponent(0.7),
+            .foregroundColor: NSColor.white.withAlphaComponent(drawsPanelBackground ? 0.7 : UITheme.overlaySecondaryTextGlassAlpha),
         ]
         let hintSize = hint.size(withAttributes: hintAttributes)
         hint.draw(

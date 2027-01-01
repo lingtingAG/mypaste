@@ -167,7 +167,7 @@ final class DestructiveActionConfirmationTests: XCTestCase {
 
         controller.toggle()
         waitUntil(3) { self.visibleCountdownPanels().count == 1 }
-        let view = try XCTUnwrap(visibleCountdownPanels().first?.contentView as? CountdownView)
+        let view = try XCTUnwrap(visibleCountdownPanels().first?.contentView?.descendants(of: CountdownView.self).first)
 
         XCTAssertEqual(view.cancelHint, CountdownOverlay.recordingCancelHint(shortcut: custom))
         XCTAssertTrue(view.cancelHint.contains(custom.displayString), "提示必须写当前设置的录屏快捷键")
@@ -251,14 +251,14 @@ final class DestructiveActionConfirmationTests: XCTestCase {
 
     private func visibleCountdownPanels() -> [NSPanel] {
         NSApp.windows.compactMap { window -> NSPanel? in
-            guard let panel = window as? NSPanel, panel.isVisible, panel.contentView is CountdownView else { return nil }
+            guard let panel = window as? NSPanel, panel.isVisible, panel.contentView?.descendants(of: CountdownView.self).first != nil else { return nil }
             return panel
         }
     }
 
     private func closeCountdownPanels() {
         for window in NSApp.windows {
-            guard let panel = window as? NSPanel, let view = panel.contentView as? CountdownView else { continue }
+            guard let panel = window as? NSPanel, let view = panel.contentView?.descendants(of: CountdownView.self).first else { continue }
             view.onCancel?()
             panel.orderOut(nil)
         }

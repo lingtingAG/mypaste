@@ -15,6 +15,8 @@ public final class ShortcutRecorderButton: NSButton {
         didSet { updateAppearance(animated: true) }
     }
     private var trackingAreaRef: NSTrackingArea?
+    private let focusRingLayer = CAShapeLayer()
+    private var hasKeyboardFocus = false
     private var eventMonitor: Any?
     private var resignObserver: NSObjectProtocol?
     private static weak var activeRecorder: ShortcutRecorderButton?
@@ -22,15 +24,22 @@ public final class ShortcutRecorderButton: NSButton {
     /// 否则已注册组合会在 Carbon 层被吞掉并直接触发截图，录制不到也来不及取消。
     public static var onRecordingStateChange: ((Bool) -> Void)?
 
-    public init(shortcut: Shortcut) {
+    private let settingsTheme: InterfaceTheme
+
+    public init(shortcut: Shortcut, settingsTheme: InterfaceTheme = .viewfinder) {
         self.shortcut = shortcut
+        self.settingsTheme = settingsTheme
         super.init(frame: NSRect(x: 0, y: 0, width: 176, height: PrefsTheme.controlHeight))
         isBordered = false
         bezelStyle = .regularSquare
         controlSize = .regular
         focusRingType = .none
         wantsLayer = true
-        layer?.cornerRadius = PrefsTheme.controlCornerRadius
+        layer?.cornerRadius = PrefsTheme.tokens(for: settingsTheme).controlCornerRadius
+        focusRingLayer.fillColor = nil
+        focusRingLayer.lineWidth = 2
+        focusRingLayer.isHidden = true
+        layer?.addSublayer(focusRingLayer)
         alignment = .center
         target = self
         action = #selector(toggleRecording)
@@ -56,6 +65,8 @@ public final class ShortcutRecorderButton: NSButton {
             NotificationCenter.default.removeObserver(resignObserver)
             self.resignObserver = nil
         }
+        if window == nil { hasKeyboardFocus = false }
+        updateFocusRing()
         guard let window else {
             endRecording()
             return
@@ -73,6 +84,44 @@ public final class ShortcutRecorderButton: NSButton {
         super.updateTrackingAreas()
         if let trackingAreaRef { removeTrackingArea(trackingAreaRef) }
         trackingAreaRef = HoverTracking.install(on: self)
+    }
+
+    public override var acceptsFirstResponder: Bool { true }
+
+    public override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted { hasKeyboardFocus = true }
+        updateFocusRing()
+        return accepted
+    }
+
+    public override func resignFirstResponder() -> Bool {
+        let accepted = super.resignFirstResponder()
+        if accepted { hasKeyboardFocus = false }
+        updateFocusRing()
+        return accepted
+    }
+
+    public override func layout() {
+        super.layout()
+        updateFocusRing()
+    }
+
+    private func updateFocusRing() {
+        guard let layer else { return }
+        let focused = hasKeyboardFocus && window != nil
+        focusRingLayer.isHidden = !focused
+        focusRingLayer.frame = bounds
+        let radius = max(0, layer.cornerRadius - 1)
+        focusRingLayer.path = CGPath(
+            roundedRect: bounds.insetBy(dx: 1, dy: 1),
+            cornerWidth: radius,
+            cornerHeight: radius,
+            transform: nil
+        )
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            focusRingLayer.strokeColor = PrefsTheme.tokens(for: settingsTheme).accent.cgColor
+        }
     }
 
     public override func mouseEntered(with event: NSEvent) { isHovering = true }
@@ -152,7 +201,7 @@ public final class ShortcutRecorderButton: NSButton {
         let fill: NSColor
         let textColor: NSColor
         if isRecording {
-            fill = PrefsTheme.accent
+            fill = PrefsTheme.recordingFill
             textColor = .white
         } else {
             fill = isHovering ? PrefsTheme.secondaryHoverFill : PrefsTheme.secondaryFill
@@ -164,13 +213,15 @@ public final class ShortcutRecorderButton: NSButton {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             layer?.borderWidth = borderWidth
-            layer?.borderColor = PrefsTheme.controlBorder.cgColor
             CATransaction.commit()
         }
         CATransaction.begin()
         CATransaction.setAnimationDuration(animated ? UITheme.Motion.micro : 0)
         CATransaction.setAnimationTimingFunction(UITheme.Motion.easeOut)
-        layer?.backgroundColor = fill.cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = fill.cgColor
+            layer?.borderColor = PrefsTheme.controlBorder.cgColor
+        }
         CATransaction.commit()
         attributedTitle = NSAttributedString(
             string: title,

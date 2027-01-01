@@ -35,15 +35,15 @@ final class ThemeAndUsageTests: XCTestCase {
     // MARK: - 工具栏主题切换
 
     func testEditorToolbarRebuildsAcrossAllThemesWithMosaicOptions() throws {
-        let originalTheme = AppSettings.shared.interfaceTheme
-        defer { AppSettings.shared.interfaceTheme = originalTheme }
+        let originalTheme = AppSettings.shared.toolbarTheme
+        defer { AppSettings.shared.toolbarTheme = originalTheme }
 
-        AppSettings.shared.interfaceTheme = .viewfinder
+        AppSettings.shared.toolbarTheme = .viewfinder
         let toolbar = EditorToolbarView()
 
         for theme in InterfaceTheme.allCases {
             // 触发设置通知 → 工具栏应原地重建为新主题布局
-            AppSettings.shared.interfaceTheme = theme
+            AppSettings.shared.toolbarTheme = theme
             for tool in [Tool.move, Tool.mosaic, Tool.text] {
                 toolbar.update(
                     tool: tool,
@@ -77,10 +77,10 @@ final class ThemeAndUsageTests: XCTestCase {
     }
 
     func testToolbarSelectedBackgroundMatchesThemeSpec() throws {
-        let originalTheme = AppSettings.shared.interfaceTheme
-        defer { AppSettings.shared.interfaceTheme = originalTheme }
+        let originalTheme = AppSettings.shared.toolbarTheme
+        defer { AppSettings.shared.toolbarTheme = originalTheme }
 
-        AppSettings.shared.interfaceTheme = .crosshair
+        AppSettings.shared.toolbarTheme = .crosshair
         let button = ToolbarButton(symbolNames: ["square.fill"], tooltip: "测试", accessibilityLabel: "测试", theme: .crosshair)
         button.appearance = NSAppearance(named: .darkAqua)
         button.frame = NSRect(x: 0, y: 0, width: 28, height: 28)
@@ -98,7 +98,7 @@ final class ThemeAndUsageTests: XCTestCase {
         XCTAssertEqual(ink.greenComponent, accent.greenComponent, accuracy: 0.05)
         XCTAssertEqual(ink.blueComponent, accent.blueComponent, accuracy: 0.05)
 
-        AppSettings.shared.interfaceTheme = .viewfinder
+        AppSettings.shared.toolbarTheme = .viewfinder
         button.theme = .viewfinder
         button.isSelectedState = false
         button.isSelectedState = true
@@ -109,10 +109,10 @@ final class ThemeAndUsageTests: XCTestCase {
     }
 
     func testToolbarRowOneButtonsHaveImagesAndNoOverlap() throws {
-        let originalTheme = AppSettings.shared.interfaceTheme
-        defer { AppSettings.shared.interfaceTheme = originalTheme }
+        let originalTheme = AppSettings.shared.toolbarTheme
+        defer { AppSettings.shared.toolbarTheme = originalTheme }
         for theme in InterfaceTheme.allCases {
-            AppSettings.shared.interfaceTheme = theme
+            AppSettings.shared.toolbarTheme = theme
             let toolbar = EditorToolbarView()
             for tool in [Tool.move, .blur, .text, .mosaic] {
                 toolbar.update(
@@ -162,11 +162,11 @@ final class ThemeAndUsageTests: XCTestCase {
 
 
     func testAllToolIconsRenderCenteredInkInSlot() throws {
-        let originalTheme = AppSettings.shared.interfaceTheme
-        defer { AppSettings.shared.interfaceTheme = originalTheme }
+        let originalTheme = AppSettings.shared.toolbarTheme
+        defer { AppSettings.shared.toolbarTheme = originalTheme }
 
         for theme in InterfaceTheme.allCases {
-            AppSettings.shared.interfaceTheme = theme
+            AppSettings.shared.toolbarTheme = theme
             let toolbar = EditorToolbarView()
             toolbar.frame = NSRect(origin: .zero, size: toolbar.intrinsicContentSize)
             toolbar.layoutSubtreeIfNeeded()
@@ -243,11 +243,11 @@ final class ThemeAndUsageTests: XCTestCase {
     }
 
     func testToolbarRowsHaveExactButtonHeightsAndRightMargin() {
-        let originalTheme = AppSettings.shared.interfaceTheme
-        defer { AppSettings.shared.interfaceTheme = originalTheme }
+        let originalTheme = AppSettings.shared.toolbarTheme
+        defer { AppSettings.shared.toolbarTheme = originalTheme }
 
         for theme in InterfaceTheme.allCases {
-            AppSettings.shared.interfaceTheme = theme
+            AppSettings.shared.toolbarTheme = theme
             let toolbar = EditorToolbarView()
             for tool in [Tool.move, .pen, .text, .mosaic] {
                 toolbar.update(
@@ -324,11 +324,11 @@ final class ThemeAndUsageTests: XCTestCase {
     }
 
     func testRowTwoStartsAtLeadingMarginAndPanelWidthStaysStableAcrossTools() {
-        let originalTheme = AppSettings.shared.interfaceTheme
-        defer { AppSettings.shared.interfaceTheme = originalTheme }
+        let originalTheme = AppSettings.shared.toolbarTheme
+        defer { AppSettings.shared.toolbarTheme = originalTheme }
 
         for theme in InterfaceTheme.allCases {
-            AppSettings.shared.interfaceTheme = theme
+            AppSettings.shared.toolbarTheme = theme
             let toolbar = EditorToolbarView()
             var widths: [CGFloat] = []
             var heights: [CGFloat] = []
@@ -503,12 +503,14 @@ final class ThemeAndUsageTests: XCTestCase {
             XCTAssertFalse(pair.labelText.contains("…"), "标签不应带省略号：\(pair.labelText)")
         }
 
-        // 小节正文必须是翻转坐标（自上而下）：root 为翻转坐标（y 向下），标注工具网格的 y 应小于选区与结束网格
+        // 小节正文必须是翻转坐标（自上而下）：在同一文档视图内比较，标注工具网格的 y 应小于选区与结束网格
         let toolPair = try XCTUnwrap(toolGrid.pairs.first)
-        let visualYTool = toolPair.convert(CGPoint(x: 0, y: toolPair.bounds.height), to: root).y
         let lastGrid = try XCTUnwrap(grids.first { $0.pairs.contains { $0.keyText == "Enter" } })
         let lastPair = try XCTUnwrap(lastGrid.pairs.first)
-        let visualYLast = lastPair.convert(CGPoint(x: 0, y: lastPair.bounds.height), to: root).y
+        let document = try XCTUnwrap(toolPair.enclosingScrollView?.documentView)
+        XCTAssertTrue(lastPair.isDescendant(of: document))
+        let visualYTool = toolPair.convert(CGPoint(x: 0, y: toolPair.bounds.height), to: document).y
+        let visualYLast = lastPair.convert(CGPoint(x: 0, y: lastPair.bounds.height), to: document).y
         XCTAssertLessThan(visualYTool, visualYLast, "标注工具网格必须排在选区与结束网格上方，不能上下颠倒")
 
         // 全局键帽与简介行在录制新快捷键后立即刷新
@@ -535,16 +537,22 @@ final class ThemeAndUsageTests: XCTestCase {
         let first = AppSettings(defaults: defaults)
         XCTAssertEqual(first.mosaicMode, .doodle)
         XCTAssertEqual(first.mosaicLineWidth, 8)
-        XCTAssertEqual(first.interfaceTheme, .viewfinder)
+        XCTAssertEqual(first.menuBarTheme, .viewfinder)
+        XCTAssertEqual(first.settingsTheme, .viewfinder)
+        XCTAssertEqual(first.toolbarTheme, .viewfinder)
 
         first.mosaicMode = .pixel
         first.mosaicLineWidth = 12
-        first.interfaceTheme = .stack
+        first.menuBarTheme = .stack
+        first.settingsTheme = .crosshair
+        first.toolbarTheme = .stack
 
         let second = AppSettings(defaults: defaults)
         XCTAssertEqual(second.mosaicMode, .pixel)
         XCTAssertEqual(second.mosaicLineWidth, 12)
-        XCTAssertEqual(second.interfaceTheme, .stack)
+        XCTAssertEqual(second.menuBarTheme, .stack)
+        XCTAssertEqual(second.settingsTheme, .crosshair)
+        XCTAssertEqual(second.toolbarTheme, .stack)
     }
 
     // MARK: - 画布涂鸦交互

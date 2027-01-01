@@ -9,10 +9,14 @@ final class HistoryCardView: NSView {
     /// 卡片在网格中的序号：增量更新时序号会变（前面的记录被删），所以要可写
     var index: Int
     var isSelectedState = false {
-        didSet { needsDisplay = true }
+        didSet {
+            needsDisplay = true
+            setAccessibilitySelected(isSelectedState)
+        }
     }
     var onSelect: ((Int) -> Void)?
     var onActivate: ((Int) -> Void)?
+    var onContextMenu: ((Int, NSEvent, NSView) -> Void)?
     private var isHovering = false
     private var trackingAreaRef: NSTrackingArea?
     var thumbnail: NSImage? {
@@ -40,6 +44,9 @@ final class HistoryCardView: NSView {
         }
         super.init(frame: .zero)
         wantsLayer = true
+        setAccessibilityRole(.button)
+        setAccessibilityLabel("历史截图 \(dateText)，\(detailText)")
+        setAccessibilityHelp("双击或按回车贴图；右键打开操作菜单")
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -64,11 +71,21 @@ final class HistoryCardView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(superview)
         if event.clickCount >= 2 {
             onActivate?(index)
         } else {
             onSelect?(index)
         }
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        onContextMenu?(index, event, self)
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        onActivate?(index)
+        return true
     }
 
     override func resetCursorRects() {
@@ -77,7 +94,7 @@ final class HistoryCardView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let backgroundRect = bounds.insetBy(dx: 1, dy: 1)
-        let background = NSBezierPath(roundedRect: backgroundRect, xRadius: 8, yRadius: 8)
+        let background = NSBezierPath(roundedRect: backgroundRect, xRadius: UITheme.historyCardCornerRadius, yRadius: UITheme.historyCardCornerRadius)
         if isSelectedState {
             NSColor.controlAccentColor.withAlphaComponent(0.12).setFill()
         } else if isHovering {
@@ -89,8 +106,8 @@ final class HistoryCardView: NSView {
         background.fill()
 
         let imageRect = CGRect(x: 7, y: 7, width: bounds.width - 14, height: bounds.height - 48)
-        let imagePath = NSBezierPath(roundedRect: imageRect, xRadius: 5, yRadius: 5)
-        NSColor(calibratedWhite: 0.08, alpha: 0.9).setFill()
+        let imagePath = NSBezierPath(roundedRect: imageRect, xRadius: UITheme.historyImageSlotCornerRadius, yRadius: UITheme.historyImageSlotCornerRadius)
+        UITheme.historyImageSlotFill.setFill()
         imagePath.fill()
         if let thumbnail {
             NSGraphicsContext.saveGraphicsState()
@@ -116,7 +133,7 @@ final class HistoryCardView: NSView {
         }
 
         NSColor.separatorColor.withAlphaComponent(0.5).setStroke()
-        let imageBorder = NSBezierPath(roundedRect: imageRect, xRadius: 5, yRadius: 5)
+        let imageBorder = NSBezierPath(roundedRect: imageRect, xRadius: UITheme.historyImageSlotCornerRadius, yRadius: UITheme.historyImageSlotCornerRadius)
         imageBorder.lineWidth = 1
         imageBorder.stroke()
 
@@ -136,7 +153,7 @@ final class HistoryCardView: NSView {
             withAttributes: detailAttributes
         )
 
-        let border = NSBezierPath(roundedRect: backgroundRect, xRadius: 8, yRadius: 8)
+        let border = NSBezierPath(roundedRect: backgroundRect, xRadius: UITheme.historyCardCornerRadius, yRadius: UITheme.historyCardCornerRadius)
         border.lineWidth = isSelectedState ? 2 : 1
         (isSelectedState ? NSColor.controlAccentColor : NSColor.separatorColor.withAlphaComponent(0.55)).setStroke()
         border.stroke()
@@ -164,8 +181,38 @@ final class HistoryGridView: NSView {
     var cards: [HistoryCardView] = []
     var onSelect: ((Int) -> Void)?
     var onActivate: ((Int) -> Void)?
+    var onKeyAction: ((HistoryGridKeyAction) -> Void)?
+    var onContextMenu: ((Int, NSEvent, NSView) -> Void)?
+    private(set) var columnCount = 1
 
     override var isFlipped: Bool { true }
+    override var acceptsFirstResponder: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel("历史截图网格")
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func keyDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.command), (event.charactersIgnoringModifiers ?? "").lowercased() == "c" {
+            onKeyAction?(.copy)
+            return
+        }
+        switch Int(event.keyCode) {
+        case 123: onKeyAction?(.left)
+        case 124: onKeyAction?(.right)
+        case 125: onKeyAction?(.down)
+        case 126: onKeyAction?(.up)
+        case 115: onKeyAction?(.first)
+        case 119: onKeyAction?(.last)
+        case 36, 76, 49: onKeyAction?(.activate)
+        case 51, 117: onKeyAction?(.delete)
+        default: super.keyDown(with: event)
+        }
+    }
 
     /// 增量更新网格：**复用**已有卡片视图，只新建新增的、移除删除的。
     ///
@@ -190,6 +237,9 @@ final class HistoryGridView: NSView {
                 let card = HistoryCardView(entry: entry, index: index, thumbnail: thumbnailProvider(entry))
                 card.onSelect = { [weak self] index in self?.onSelect?(index) }
                 card.onActivate = { [weak self] index in self?.onActivate?(index) }
+                card.onContextMenu = { [weak self] index, event, view in
+                    self?.onContextMenu?(index, event, view)
+                }
                 addSubview(card)
                 rebuilt.append(card)
             }
@@ -212,6 +262,7 @@ final class HistoryGridView: NSView {
         guard !cards.isEmpty else { return 0 }
         let available = max(cardSize.width, width - inset * 2)
         let columns = max(1, Int((available + gap) / (cardSize.width + gap)))
+        columnCount = columns
         for (index, card) in cards.enumerated() {
             let column = index % columns
             let row = index / columns
@@ -246,6 +297,10 @@ private final class HistoryWindow: NSWindow {
     }
 }
 
+enum HistoryGridKeyAction {
+    case left, right, up, down, first, last, activate, copy, delete
+}
+
 @MainActor
 public final class HistoryWindowController: NSObject, NSWindowDelegate {
     private let store: HistoryStore
@@ -258,9 +313,18 @@ public final class HistoryWindowController: NSObject, NSWindowDelegate {
     private var countLabel: NSTextField?
     private var buttons: [NSButton] = []
     private var entries: [HistoryEntry] = []
+    private var allEntries: [HistoryEntry] = []
     private var selectedIndex: Int?
     // 选中项按 id 记录：reload 后 entries 会重排，下标会指向另一张图
     private var selectedEntryID: String?
+    private var searchField: NSSearchField?
+    private var toolbarSlot: NSView?
+    private var toolbarContentHost: NSView?
+    private var toolbarPanel: NSView?
+    private var toolbarMaterialMounted: Bool?
+    private var historySettingsObserver: NSObjectProtocol?
+    private var historyAccessibilityObserver: NSObjectProtocol?
+    private var historySearchObserver: NSObjectProtocol?
     private var reloadGeneration = 0
     private var thumbnails: [String: NSImage] = [:]
     private var thumbnailOrder: [String] = []
@@ -301,6 +365,15 @@ public final class HistoryWindowController: NSObject, NSWindowDelegate {
         if let scrollObserver {
             NotificationCenter.default.removeObserver(scrollObserver)
         }
+        if let historySettingsObserver {
+            NotificationCenter.default.removeObserver(historySettingsObserver)
+        }
+        if let historyAccessibilityObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(historyAccessibilityObserver)
+        }
+        if let historySearchObserver {
+            NotificationCenter.default.removeObserver(historySearchObserver)
+        }
     }
 
     public func showWindow() {
@@ -310,6 +383,7 @@ public final class HistoryWindowController: NSObject, NSWindowDelegate {
         // 已可见时保留用户摆放的位置，只在重新打开时居中（与设置窗口一致）
         if window?.isVisible != true { window?.center() }
         window?.makeKeyAndOrderFront(nil)
+        if let gridView { window?.makeFirstResponder(gridView) }
     }
 
     func makeSnapshotContentView() -> NSView? {
@@ -351,11 +425,46 @@ public final class HistoryWindowController: NSObject, NSWindowDelegate {
         window.contentView = root
         rootView = root
 
+        let slot = NSView()
+        slot.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(slot)
+        toolbarSlot = slot
+
+        let contentHost = NSView()
+        contentHost.translatesAutoresizingMaskIntoConstraints = true
+        toolbarContentHost = contentHost
+
         let toolbar = NSStackView()
         toolbar.orientation = .horizontal
         toolbar.alignment = .centerY
         toolbar.spacing = 8
         toolbar.translatesAutoresizingMaskIntoConstraints = false
+
+        let searchField = NSSearchField()
+        searchField.placeholderString = "搜索日期、分辨率或文件名"
+        searchField.sendsWholeSearchString = false
+        searchField.sendsSearchStringImmediately = true
+        searchField.font = NSFont.systemFont(ofSize: 12, weight: .regular)
+        searchField.toolTip = "按日期（如 01-02 或 19:30）、分辨率（如 1920）或文件名筛选"
+        searchField.setAccessibilityLabel("搜索历史截图")
+        searchField.translatesAutoresizingMaskIntoConstraints = false
+        searchField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let preferredSearchWidth = searchField.widthAnchor.constraint(equalToConstant: 180)
+        preferredSearchWidth.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            searchField.widthAnchor.constraint(greaterThanOrEqualToConstant: 110),
+            preferredSearchWidth,
+            searchField.heightAnchor.constraint(equalToConstant: 24),
+        ])
+        toolbar.addArrangedSubview(searchField)
+        self.searchField = searchField
+        historySearchObserver = NotificationCenter.default.addObserver(
+            forName: NSControl.textDidChangeNotification,
+            object: searchField,
+            queue: .main
+        ) { [weak self] _ in
+            self?.searchTextChanged()
+        }
 
         let copyButton = makeButton(title: "复制", symbol: "doc.on.doc", action: #selector(copySelected))
         let pinButton = makeButton(title: "贴图", symbol: "pin", action: #selector(pinSelected))
@@ -381,8 +490,32 @@ public final class HistoryWindowController: NSObject, NSWindowDelegate {
         toolbar.addArrangedSubview(countLabel)
 
         let clearButton = makeButton(title: "清空", symbol: "trash.slash", action: #selector(clearHistory))
+        clearButton.setAccessibilityLabel("清空全部历史记录")
         toolbar.addArrangedSubview(clearButton)
-        root.addSubview(toolbar)
+
+        contentHost.addSubview(toolbar)
+        NSLayoutConstraint.activate([
+            toolbar.leadingAnchor.constraint(equalTo: contentHost.leadingAnchor, constant: 8),
+            toolbar.trailingAnchor.constraint(equalTo: contentHost.trailingAnchor, constant: -8),
+            toolbar.topAnchor.constraint(equalTo: contentHost.topAnchor, constant: 8),
+            toolbar.bottomAnchor.constraint(equalTo: contentHost.bottomAnchor, constant: -8),
+        ])
+        mountToolbarContent(useMaterial: Material.usesGlass)
+
+        historySettingsObserver = NotificationCenter.default.addObserver(
+            forName: .myPasteSettingsDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.refreshHistoryToolbarMaterial()
+        }
+        historyAccessibilityObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.refreshHistoryToolbarMaterial()
+        }
 
         let scroll = NSScrollView()
         scroll.hasVerticalScroller = true
@@ -409,6 +542,12 @@ public final class HistoryWindowController: NSObject, NSWindowDelegate {
             self?.select(index: index)
             self?.pinSelected()
         }
+        grid.onKeyAction = { [weak self] action in
+            self?.handleGridKeyAction(action)
+        }
+        grid.onContextMenu = { [weak self] index, event, view in
+            self?.showContextMenu(index: index, event: event, in: view)
+        }
         gridView = grid
         scroll.documentView = grid
 
@@ -422,14 +561,14 @@ public final class HistoryWindowController: NSObject, NSWindowDelegate {
         emptyLabel = empty
 
         NSLayoutConstraint.activate([
-            toolbar.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 18),
-            toolbar.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -18),
-            toolbar.topAnchor.constraint(equalTo: root.topAnchor, constant: 14),
-            toolbar.heightAnchor.constraint(equalToConstant: 28),
+            slot.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 10),
+            slot.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -10),
+            slot.topAnchor.constraint(equalTo: root.topAnchor, constant: 8),
+            slot.heightAnchor.constraint(equalToConstant: 42),
 
             scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            scroll.topAnchor.constraint(equalTo: toolbar.bottomAnchor, constant: 8),
+            scroll.topAnchor.constraint(equalTo: slot.bottomAnchor, constant: 6),
             scroll.bottomAnchor.constraint(equalTo: root.bottomAnchor),
 
             empty.centerXAnchor.constraint(equalTo: scroll.centerXAnchor),
@@ -461,6 +600,7 @@ public final class HistoryWindowController: NSObject, NSWindowDelegate {
         button.imageScaling = .scaleProportionallyDown
         button.translatesAutoresizingMaskIntoConstraints = false
         button.heightAnchor.constraint(equalToConstant: 26).isActive = true
+        button.setAccessibilityLabel(title)
         return button
     }
 
@@ -492,22 +632,87 @@ public final class HistoryWindowController: NSObject, NSWindowDelegate {
         loadingThumbnailID = nil
     }
 
-    private func apply(entries: [HistoryEntry], loadThumbnailsSynchronously: Bool) {
-        self.entries = entries
+    private func mountToolbarContent(useMaterial: Bool) {
+        guard let slot = toolbarSlot, let host = toolbarContentHost else { return }
+        toolbarPanel?.removeFromSuperview()
+        // VibrantLight 材质会把 secondaryLabelColor 解析得更浅（实测 11.5pt 计数仅 4.39:1），开材质时改用 0.82 labelColor
+        countLabel?.textColor = useMaterial ? NSColor.labelColor.withAlphaComponent(0.82) : NSColor.secondaryLabelColor
+        let panel = Material.panel(
+            content: host,
+            cornerRadius: UITheme.historyToolbarCornerRadius,
+            usesMaterial: useMaterial,
+            material: .popover,
+            blendingMode: .withinWindow,
+            appearanceName: nil,
+            drawsShadow: false
+        )
+        panel.translatesAutoresizingMaskIntoConstraints = true
+        panel.frame = slot.bounds
+        panel.autoresizingMask = [.width, .height]
+        toolbarPanel = panel
+        toolbarMaterialMounted = useMaterial
+        slot.addSubview(panel)
+    }
+
+    private func refreshHistoryToolbarMaterial() {
+        let useMaterial = Material.usesGlass
+        if toolbarMaterialMounted != useMaterial {
+            mountToolbarContent(useMaterial: useMaterial)
+        }
+    }
+
+    private func apply(entries newEntries: [HistoryEntry], loadThumbnailsSynchronously: Bool) {
+        allEntries = newEntries
         cancelThumbnailLoads()
+        applyFilter(loadThumbnailsSynchronously: loadThumbnailsSynchronously, announceResult: false)
+    }
+
+    private func applyFilter(loadThumbnailsSynchronously: Bool = false, announceResult: Bool = false) {
+        let query = searchField?.stringValue ?? ""
+        let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let entries = HistoryFilter.filtered(allEntries, query: query)
+        self.entries = entries
+
         if let selectedEntryID {
             selectedIndex = entries.firstIndex { $0.id == selectedEntryID }
+            if selectedIndex == nil { self.selectedEntryID = nil }
         } else {
             selectedIndex = nil
         }
         gridView?.rebuild(entries: entries) { [weak self] entry in
-            // 异步路径先不把缓存图挂到全部卡片上，等 layout 后只给可见范围
             loadThumbnailsSynchronously ? self?.cachedThumbnail(for: entry) : nil
         }
         gridView?.setSelectedIndex(selectedIndex)
-        emptyLabel?.stringValue = Self.emptyStateMessage()
-        emptyLabel?.isHidden = !entries.isEmpty
-        countLabel?.stringValue = entries.isEmpty ? "" : "共 \(entries.count) 张 · 上限 \(AppSettings.shared.historyLimit) 张"
+
+        if let emptyLabel {
+            if allEntries.isEmpty {
+                emptyLabel.stringValue = Self.emptyStateMessage()
+                emptyLabel.textColor = .tertiaryLabelColor
+                emptyLabel.isHidden = false
+            } else if entries.isEmpty {
+                emptyLabel.stringValue = "没有匹配「\(trimmedQuery)」的历史截图\n换个关键词或清空搜索框"
+                emptyLabel.textColor = .secondaryLabelColor
+                emptyLabel.isHidden = false
+            } else {
+                emptyLabel.isHidden = true
+            }
+        }
+        if let countLabel {
+            if trimmedQuery.isEmpty {
+                countLabel.stringValue = allEntries.isEmpty ? "" : "共 \(allEntries.count) 张 · 上限 \(AppSettings.shared.historyLimit) 张"
+            } else {
+                countLabel.stringValue = "筛选 \(entries.count) / 共 \(allEntries.count) 张"
+            }
+            countLabel.setAccessibilityLabel(countLabel.stringValue)
+            if announceResult {
+                let message = trimmedQuery.isEmpty ? "显示全部 \(allEntries.count) 张历史截图" : "找到 \(entries.count) 张匹配的历史截图"
+                let info: [NSAccessibility.NotificationUserInfoKey: Any] = [
+                    .announcement: message,
+                    .priority: NSAccessibilityPriorityLevel.medium.rawValue as NSNumber,
+                ]
+                NSAccessibility.post(element: NSApplication.shared, notification: .announcementRequested, userInfo: info)
+            }
+        }
         refreshButtons()
         layoutSubtreeAndGrid(force: true)
         if loadThumbnailsSynchronously {
@@ -522,6 +727,62 @@ public final class HistoryWindowController: NSObject, NSWindowDelegate {
         } else {
             refreshVisibleThumbnails()
         }
+    }
+
+    private func searchTextChanged() {
+        applyFilter(loadThumbnailsSynchronously: false, announceResult: true)
+    }
+
+    private func handleGridKeyAction(_ action: HistoryGridKeyAction) {
+        switch action {
+        case .activate:
+            pinSelected()
+        case .copy:
+            copySelected()
+        case .delete:
+            deleteSelected()
+        case .left, .right, .up, .down, .first, .last:
+            guard !entries.isEmpty else { return }
+            let columns = max(1, gridView?.columnCount ?? 1)
+            let current = selectedIndex ?? -1
+            let target: Int
+            switch action {
+            case .left: target = current < 0 ? 0 : max(0, current - 1)
+            case .right: target = current < 0 ? 0 : min(entries.count - 1, current + 1)
+            case .up: target = current < 0 ? 0 : max(0, current - columns)
+            case .down: target = current < 0 ? 0 : min(entries.count - 1, current + columns)
+            case .first: target = 0
+            case .last: target = entries.count - 1
+            default: return
+            }
+            select(index: target)
+            if let cards = gridView?.cards, cards.indices.contains(target) {
+                let card = cards[target]
+                card.scrollToVisible(card.bounds)
+            }
+        }
+    }
+
+    private func showContextMenu(index: Int, event: NSEvent, in view: NSView) {
+        select(index: index)
+        guard selectedEntry != nil else { return }
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        func addItem(_ title: String, _ action: Selector, key: String = "", modifiers: NSEvent.ModifierFlags = []) {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            item.target = self
+            item.keyEquivalentModifierMask = modifiers
+            item.isEnabled = true
+            menu.addItem(item)
+        }
+        addItem("复制", #selector(copySelected), key: "c", modifiers: [.command])
+        addItem("贴图", #selector(pinSelected))
+        addItem("保存…", #selector(saveSelected))
+        addItem("在 Finder 中显示", #selector(revealSelected))
+        menu.addItem(.separator())
+        addItem("删除", #selector(deleteSelected))
+        let local = view.convert(event.locationInWindow, from: nil)
+        menu.popUp(positioning: nil, at: local, in: view)
     }
 
     private static func emptyStateMessage() -> String {
@@ -755,9 +1016,21 @@ public final class HistoryWindowController: NSObject, NSWindowDelegate {
         guard let entry = selectedEntry else { return }
         // 确认不通过就什么都不删：选中项、列表、磁盘文件都保持原样
         guard confirmDelete() else { return }
-        selectedIndex = nil
-        selectedEntryID = nil
+        let fallbackID: String?
+        if let idx = selectedIndex, entries.count > 1 {
+            fallbackID = entries.indices.contains(idx + 1) ? entries[idx + 1].id : entries[idx - 1].id
+        } else {
+            fallbackID = nil
+        }
+        selectedEntryID = fallbackID
+        if let fallbackID, let nextIndex = entries.firstIndex(where: { $0.id == fallbackID }) {
+            selectedIndex = nextIndex
+        } else {
+            selectedIndex = nil
+        }
+        gridView?.setSelectedIndex(selectedIndex)
         refreshButtons()
+        if let gridView { window?.makeFirstResponder(gridView) }
         // 删除在 store 队列异步执行，完成后由 didChange 通知触发 reload
         store.delete(entry, onError: { [weak self] error in self?.presentHistoryError(error) })
     }
@@ -876,6 +1149,7 @@ public final class HistoryWindowController: NSObject, NSWindowDelegate {
 
     public func windowWillClose(_ notification: Notification) {
         entries.removeAll()
+        allEntries.removeAll()
         thumbnails.removeAll()
         thumbnailOrder.removeAll()
         thumbnailCacheBytes = 0
@@ -894,6 +1168,14 @@ public final class HistoryWindowController: NSObject, NSWindowDelegate {
         rootView = nil
         emptyLabel = nil
         countLabel = nil
+        searchField = nil
+        if let historySearchObserver {
+            NotificationCenter.default.removeObserver(historySearchObserver)
+            self.historySearchObserver = nil
+        }
+        toolbarPanel = nil
+        toolbarSlot = nil
+        toolbarContentHost = nil
         buttons.removeAll()
         selectedIndex = nil
         selectedEntryID = nil

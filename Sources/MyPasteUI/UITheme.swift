@@ -34,7 +34,7 @@ enum UITheme {
 
     // MARK: - 控件状态（工具栏按钮 / 色块 / 线宽）
 
-    /// 品牌深青强调色（与设置页 `PrefsTheme.accent`、应用图标渐变同源）
+    /// 品牌深青强调色（与设置页 A/C 皮肤强调色、应用图标渐变同源）
     static var brandAccent: NSColor {
         NSColor(srgbRed: 0.043, green: 0.431, blue: 0.412, alpha: 1)
     }
@@ -45,7 +45,7 @@ enum UITheme {
     static var pressedFill: NSColor { NSColor.white.withAlphaComponent(0.22) }
     /// 选中底色（当前工具、当前线宽）：随界面主题变化（方案 B 为反白胶囊）
     static var selectedFill: NSColor {
-        tokens(for: AppSettings.shared.interfaceTheme).selectedFill
+        tokens(for: AppSettings.shared.toolbarTheme).selectedFill
     }
 
     // MARK: - 文字
@@ -105,6 +105,36 @@ enum UITheme {
     static var menuHeaderGradientStart: NSColor { NSColor(srgbRed: 0.086, green: 0.318, blue: 0.349, alpha: 1) }
     static var menuHeaderGradientEnd: NSColor { NSColor(srgbRed: 0.031, green: 0.145, blue: 0.180, alpha: 1) }
     static var menuHeaderShortcutColor: NSColor { NSColor.white.withAlphaComponent(0.78) }
+
+    // MARK: - 覆盖层小浮层与窗口圆角令牌（值对齐旧版自绘，默认关玻璃时像素不变）
+
+    static let magnifierLoupeHeight: CGFloat = 126
+    static let magnifierInfoWidth: CGFloat = 210
+    static let magnifierInfoHeight: CGFloat = 52
+    static let magnifierInfoGap: CGFloat = 6
+    static let magnifierInfoCornerRadius: CGFloat = controlCornerRadius + 1
+    static var magnifierInfoFill: NSColor { NSColor(calibratedWhite: 0.07, alpha: 0.9) }
+    static var magnifierInfoStroke: NSColor { NSColor.white.withAlphaComponent(0.15) }
+    static var magnifierMetaText: NSColor { NSColor.white.withAlphaComponent(0.72) }
+    /// HIG Typography：macOS 最小字号 10pt（旧值 9.5pt 偏小）
+    static let magnifierMetaFontSize: CGFloat = 10
+
+    static let toastCornerRadius: CGFloat = 9
+    static var toastFill: NSColor { NSColor.controlAccentColor.withAlphaComponent(0.95) }
+
+    static let noticeCornerRadius: CGFloat = 12
+    /// 材质态提示小字实测在 .menu 玻璃基底（L≈0.10）上 0.72/0.7 仅 4.48–4.59:1，提到 0.80 留出余量
+    static let overlaySecondaryTextGlassAlpha: CGFloat = 0.80
+    static let textHeaderCornerRadius: CGFloat = 5
+    static let pinCornerRadius: CGFloat = 4
+    static let pinHUDCornerRadius: CGFloat = 6
+    static var pinHUDFill: NSColor { NSColor(calibratedWhite: 0.06, alpha: 0.82) }
+    static let historyCardCornerRadius: CGFloat = 8
+    static let historyImageSlotCornerRadius: CGFloat = 5
+    static var historyImageSlotFill: NSColor { NSColor(calibratedWhite: 0.08, alpha: 0.9) }
+    static let historyToolbarCornerRadius: CGFloat = 12
+    static let countdownCornerRadius: CGFloat = 24
+    static var countdownPanelFill: NSColor { NSColor(calibratedWhite: 0.08, alpha: 0.82) }
 
     // MARK: - 三套主题共用的几何与配色
 
@@ -305,6 +335,14 @@ enum UITheme {
         static let page: TimeInterval = 0.24
         /// 分页错峰步进
         static let stagger: TimeInterval = 0.035
+        /// 系统开启「减少动态效果」时的纯淡入淡出时长：保留状态反馈，去掉位移与缩放
+        static let reducedCrossfade: TimeInterval = 0.08
+        /// 单测注入用；nil 表示跟随系统 `accessibilityDisplayShouldReduceMotion`
+        static var reduceMotionOverrideForTesting: Bool?
+
+        static var reduceMotion: Bool {
+            reduceMotionOverrideForTesting ?? NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        }
 
         /// 全局统一缓动
         static let easeOut = CAMediaTimingFunction(name: .easeOut)
@@ -317,17 +355,19 @@ enum UITheme {
             delay: CFTimeInterval = 0,
             distance: CGFloat = 0
         ) {
+            let reduced = reduceMotion
+            let effectiveDuration = reduced ? reducedCrossfade : duration
             let begin = CACurrentMediaTime() + delay
             let fade = CABasicAnimation(keyPath: "opacity")
             fade.fromValue = 0
             fade.toValue = 1
-            fade.duration = duration
+            fade.duration = effectiveDuration
             fade.beginTime = begin
             fade.fillMode = .backwards
             fade.timingFunction = easeOut
             layer.add(fade, forKey: "mypaste.fadeIn")
 
-            guard distance != 0 else { return }
+            guard distance != 0, !reduced else { return }
             let slide = CABasicAnimation(keyPath: "transform.translation.y")
             slide.fromValue = -distance
             slide.toValue = 0
@@ -345,16 +385,17 @@ enum UITheme {
             duration: TimeInterval = Motion.controlDismiss,
             completion: (() -> Void)? = nil
         ) {
+            let effectiveDuration = reduceMotion ? reducedCrossfade : duration
             let fade = CABasicAnimation(keyPath: "opacity")
             fade.fromValue = layer.opacity
             fade.toValue = 0
-            fade.duration = duration
+            fade.duration = effectiveDuration
             fade.timingFunction = easeOut
             fade.fillMode = .forwards
             fade.isRemovedOnCompletion = false
             layer.add(fade, forKey: "mypaste.fadeOut")
             guard let completion else { return }
-            DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: completion)
+            DispatchQueue.main.asyncAfter(deadline: .now() + effectiveDuration, execute: completion)
         }
     }
 }

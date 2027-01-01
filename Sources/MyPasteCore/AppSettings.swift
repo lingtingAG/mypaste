@@ -13,7 +13,7 @@ public enum MosaicMode: String, CaseIterable, Codable, Sendable {
     }
 }
 
-/// 菜单栏图标、下拉菜单与截图工具栏的整体主题。
+/// 三套界面样式基因（取景框 / 十字准星 / 叠层卡片），供菜单栏、设置界面、截图工具栏三组各自独立选用。
 public enum InterfaceTheme: String, CaseIterable, Codable, Sendable {
     case viewfinder
     case crosshair
@@ -24,14 +24,6 @@ public enum InterfaceTheme: String, CaseIterable, Codable, Sendable {
         case .viewfinder: return "方案 A · 取景框"
         case .crosshair: return "方案 B · 十字准星"
         case .stack: return "方案 C · 叠层卡片"
-        }
-    }
-
-    public var summary: String {
-        switch self {
-        case .viewfinder: return "深青选中与冷石下拉菜单"
-        case .crosshair: return "原生菜单与反白选中态"
-        case .stack: return "胶囊舱分组与品牌菜单"
         }
     }
 }
@@ -55,6 +47,10 @@ public final class AppSettings {
         static let mosaicMode = prefix + "mosaicMode"
         static let mosaicLineWidth = prefix + "mosaicLineWidth"
         static let interfaceTheme = prefix + "interfaceTheme"
+        static let menuBarTheme = prefix + "menuBarTheme"
+        static let settingsTheme = prefix + "settingsTheme"
+        static let toolbarTheme = prefix + "toolbarTheme"
+        static let glassEnabled = prefix + "glassEnabled"
     }
 
     /// `showMagnifier` 每帧读一次（`shouldDrawMagnifier`），缓存一份内存镜像。
@@ -83,8 +79,14 @@ public final class AppSettings {
             prefix + "recordIncludeMenuBar": false,
             Key.mosaicMode: MosaicMode.doodle.rawValue,
             Key.mosaicLineWidth: 8.0,
-            Key.interfaceTheme: InterfaceTheme.viewfinder.rawValue,
+            Key.glassEnabled: false,
         ])
+        // 旧版只有一个 interfaceTheme：首次拆分后把旧选择迁移到三组独立键，保证升级后三处外观不变。
+        let legacyTheme = defaults.string(forKey: Key.interfaceTheme)
+            .flatMap(InterfaceTheme.init(rawValue:)) ?? .viewfinder
+        for key in [Key.menuBarTheme, Key.settingsTheme, Key.toolbarTheme] where defaults.object(forKey: key) == nil {
+            defaults.set(legacyTheme.rawValue, forKey: key)
+        }
         cachedShowMagnifier = defaults.bool(forKey: Key.showMagnifier)
     }
 
@@ -188,14 +190,34 @@ public final class AppSettings {
         set { set(Double(newValue > 0 ? newValue : 8), fullKey: Key.mosaicLineWidth) }
     }
 
-    /// 菜单栏与截图工具栏主题；写入后立即广播设置变更，由 AppDelegate 与各工具栏响应。
-    public var interfaceTheme: InterfaceTheme {
-        get {
-            guard let raw = defaults.string(forKey: Key.interfaceTheme),
-                  let theme = InterfaceTheme(rawValue: raw) else { return .viewfinder }
-            return theme
-        }
-        set { set(newValue.rawValue, fullKey: Key.interfaceTheme) }
+    /// 菜单栏图标与下拉菜单样式；写入后立即广播设置变更。
+    public var menuBarTheme: InterfaceTheme {
+        get { theme(forKey: Key.menuBarTheme) }
+        set { set(newValue.rawValue, fullKey: Key.menuBarTheme) }
+    }
+
+    /// 设置窗口自身的视觉皮肤。
+    public var settingsTheme: InterfaceTheme {
+        get { theme(forKey: Key.settingsTheme) }
+        set { set(newValue.rawValue, fullKey: Key.settingsTheme) }
+    }
+
+    /// 截图工具栏样式。
+    public var toolbarTheme: InterfaceTheme {
+        get { theme(forKey: Key.toolbarTheme) }
+        set { set(newValue.rawValue, fullKey: Key.toolbarTheme) }
+    }
+
+    private func theme(forKey key: String) -> InterfaceTheme {
+        guard let raw = defaults.string(forKey: key),
+              let theme = InterfaceTheme(rawValue: raw) else { return .viewfinder }
+        return theme
+    }
+
+    /// 浮层材质开关：默认关闭；写入后广播 `.myPasteSettingsDidChange`。
+    public var glassEnabled: Bool {
+        get { defaults.bool(forKey: Key.glassEnabled) }
+        set { set(newValue, fullKey: Key.glassEnabled) }
     }
 
     public var toolColor: RGBAColor {

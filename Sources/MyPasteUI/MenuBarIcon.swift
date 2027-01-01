@@ -12,7 +12,7 @@ enum MenuBarIcon {
     /// 18pt 画布内的标记外沿盒，三套主题都在这个盒内展开，应用图标换算时大小一致。
     static let markBox = CGRect(x: 2.6, y: 2.6, width: 12.8, height: 12.8)
 
-    static func image(theme: InterfaceTheme = AppSettings.shared.interfaceTheme) -> NSImage {
+    static func image(theme: InterfaceTheme = AppSettings.shared.menuBarTheme) -> NSImage {
         let image = NSImage(size: size, flipped: true) { _ in
             guard let context = NSGraphicsContext.current?.cgContext else { return false }
             // 模板图只看 alpha 遮罩，这里用黑色填充即可（.set 同时设置填充与描边色）
@@ -24,7 +24,7 @@ enum MenuBarIcon {
         return image
     }
 
-    static func draw(in context: CGContext, theme: InterfaceTheme = AppSettings.shared.interfaceTheme) {
+    static func draw(in context: CGContext, theme: InterfaceTheme = AppSettings.shared.menuBarTheme) {
         context.saveGState()
         context.setAllowsAntialiasing(true)
         switch theme {
@@ -103,7 +103,7 @@ enum MenuBarIcon {
 
     // MARK: - 应用图标（与菜单栏同一标记几何）
 
-    static func appIconImage(theme: InterfaceTheme = AppSettings.shared.interfaceTheme) -> NSImage? {
+    static func appIconImage(theme: InterfaceTheme = AppSettings.shared.menuBarTheme) -> NSImage? {
         guard let image = OffscreenRenderer.render(size: CGSize(width: 1024, height: 1024), scale: 1, draw: { context in
             drawAppIconBody(in: context, canvas: 1024, theme: theme)
         }) else { return nil }

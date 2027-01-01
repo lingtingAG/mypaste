@@ -14,7 +14,6 @@ extension SelectionCanvasView {
                     drawMagnifier(at: cursorPoint, in: context)
                 }
             }
-            drawToast(in: context)
             return
         }
 
@@ -37,13 +36,6 @@ extension SelectionCanvasView {
                 drawSelectionChrome(selection, in: context)
                 drawSelectedTextChrome(in: context)
             }
-            // 拖选 / 手柄缩放 / 移动过程中也要看到实时尺寸与坐标，松手前就能对齐
-            if tool != .text {
-                let badgeLayout = sizeBadgeLayout(for: selection)
-                if dirtyRect.intersects(badgeLayout.pill.insetBy(dx: -2, dy: -2)) {
-                    drawSizeBadge(layout: badgeLayout, in: context)
-                }
-            }
         }
 
         if let cursorPoint {
@@ -64,7 +56,6 @@ extension SelectionCanvasView {
             }
         }
 
-        drawToast(in: context)
     }
 
     /// 窗口高亮的判交包围盒：填充矩形 + 标题胶囊的精确并集。
@@ -463,20 +454,6 @@ extension SelectionCanvasView {
         _ = context
     }
 
-    /// 尺寸角标的排版结果：绘制与局部重绘脏区共用同一套几何。
-    /// 角标宽度随文案变化，脏区必须和绘制算得完全一致，否则拖选时会残留旧角标。
-    struct SizeBadgeLayout {
-        let pill: CGRect
-        let sizeText: String
-        let originText: String
-        let sizeAttributes: [NSAttributedString.Key: Any]
-        let originAttributes: [NSAttributedString.Key: Any]
-        let sizeSize: CGSize
-        let originSize: CGSize
-        let gap: CGFloat
-        let paddingX: CGFloat
-    }
-
     func sizeBadgeLayout(for selection: CGRect) -> SizeBadgeLayout {
         let pixelRect = Geometry.pixelRect(for: selection, scale: captured.scale)
         let width = max(1, Int(pixelRect.width))
@@ -521,21 +498,6 @@ extension SelectionCanvasView {
             gap: gap,
             paddingX: paddingX
         )
-    }
-
-    func drawSizeBadge(layout: SizeBadgeLayout, in context: CGContext) {
-        let pill = layout.pill
-        UITheme.drawPanel(in: pill, radius: UITheme.controlCornerRadius)
-        let textY = pill.minY + (pill.height - layout.sizeSize.height) / 2
-        (layout.sizeText as NSString).draw(
-            at: CGPoint(x: pill.minX + layout.paddingX, y: textY),
-            withAttributes: layout.sizeAttributes
-        )
-        (layout.originText as NSString).draw(
-            at: CGPoint(x: pill.minX + layout.paddingX + layout.sizeSize.width + layout.gap, y: textY),
-            withAttributes: layout.originAttributes
-        )
-        _ = context
     }
 
     func drawWindowHighlight(
@@ -583,15 +545,15 @@ extension SelectionCanvasView {
 
     /// 放大镜与信息条的联合区域：绘制与局部重绘脏区共用同一套几何，避免常量漂移留下残影。
     static func magnifierUnionRect(for cursor: CGPoint, in size: CGSize) -> CGRect {
-        let loupeSize = CGSize(width: 126, height: 126)
-        let infoWidth: CGFloat = 210
-        let infoHeight: CGFloat = 52
+        let loupeSize = CGSize(width: UITheme.magnifierLoupeHeight, height: UITheme.magnifierLoupeHeight)
+        let infoWidth: CGFloat = UITheme.magnifierInfoWidth
+        let infoHeight: CGFloat = UITheme.magnifierInfoHeight
         let offset: CGFloat = 24
         var origin = CGPoint(x: cursor.x + offset, y: cursor.y + offset)
         if origin.x + loupeSize.width + 8 > size.width {
             origin.x = cursor.x - offset - loupeSize.width
         }
-        let totalHeight = loupeSize.height + 6 + infoHeight
+        let totalHeight = loupeSize.height + UITheme.magnifierInfoGap + infoHeight
         if origin.y + totalHeight + 8 > size.height {
             origin.y = cursor.y - offset - totalHeight
         }
@@ -745,8 +707,7 @@ extension SelectionCanvasView {
         // 几何与局部重绘脏区共用 magnifierUnionRect，避免两处常量漂移
         let union = precomputedUnion ?? Self.magnifierUnionRect(for: cursor, in: bounds.size)
         let origin = union.origin
-        let loupeSize = CGSize(width: union.width, height: 126)
-        let infoHeight = union.height - loupeSize.height - 6
+        let loupeSize = CGSize(width: union.width, height: UITheme.magnifierLoupeHeight)
         let loupeRect = CGRect(origin: origin, size: loupeSize)
 
         context.saveGState()
@@ -778,90 +739,6 @@ extension SelectionCanvasView {
         let border = NSBezierPath(roundedRect: loupeRect, xRadius: 9, yRadius: 9)
         border.lineWidth = 1
         border.stroke()
-
-        // 像素缓冲由 pixelColor 统一预热：首次绘制不阻塞主线程，就绪前走单像素降级采样
-        guard let color = pixelColor(at: cursor) else { return }
-        let infoRect = CGRect(
-            x: union.minX,
-            y: loupeRect.maxY + 6,
-            width: union.width,
-            height: infoHeight
-        )
-        NSColor(calibratedWhite: 0.07, alpha: 0.9).setFill()
-        NSBezierPath(roundedRect: infoRect, xRadius: UITheme.controlCornerRadius + 1, yRadius: UITheme.controlCornerRadius + 1).fill()
-        NSColor.white.withAlphaComponent(0.15).setStroke()
-        let infoBorder = NSBezierPath(roundedRect: infoRect, xRadius: UITheme.controlCornerRadius + 1, yRadius: UITheme.controlCornerRadius + 1)
-        infoBorder.lineWidth = 1
-        infoBorder.stroke()
-
-        let swatch = CGRect(x: infoRect.minX + 8, y: infoRect.minY + 9, width: 20, height: 20)
-        color.nsColor.setFill()
-        NSBezierPath(roundedRect: swatch, xRadius: 4, yRadius: 4).fill()
-        NSColor.white.withAlphaComponent(0.3).setStroke()
-        let swatchBorder = NSBezierPath(roundedRect: swatch, xRadius: 4, yRadius: 4)
-        swatchBorder.lineWidth = 1
-        swatchBorder.stroke()
-
-        let textMaxX = infoRect.maxX - 8
-        let textMinX = infoRect.minX + 34
-        let textWidth = max(40, textMaxX - textMinX)
-        NSGraphicsContext.saveGraphicsState()
-        NSBezierPath(rect: infoRect.insetBy(dx: 6, dy: 4)).addClip()
-        // 字体与颜色文案走缓存：放大镜跟随光标每帧重绘，
-        // 实测字体创建 ≈ 0.018 ms/次、颜色格式化同量级
-        let hexFont = RenderFontCache.monospacedSystemFont(size: 11.5, weight: .semibold)
-        let hexAttributes: [NSAttributedString.Key: Any] = [
-            .font: hexFont,
-            .foregroundColor: NSColor.white,
-        ]
-        let colorText = RenderColorTextCache.displayText(for: color)
-        (colorText.hexUpper as NSString).draw(
-            in: CGRect(x: textMinX, y: infoRect.minY + 4, width: textWidth, height: 14),
-            withAttributes: hexAttributes
-        )
-        let metaFont = RenderFontCache.monospacedSystemFont(size: 9.5, weight: .regular)
-        let metaAttributes: [NSAttributedString.Key: Any] = [
-            .font: metaFont,
-            .foregroundColor: NSColor.white.withAlphaComponent(0.5),
-        ]
-        let coordinateText = "\(Int(targetX)), \(Int(targetY)) px"
-        (coordinateText as NSString).draw(
-            in: CGRect(x: textMinX, y: infoRect.minY + 20, width: textWidth, height: 12),
-            withAttributes: metaAttributes
-        )
-        (colorText.rgb as NSString).draw(
-            in: CGRect(x: textMinX, y: infoRect.minY + 33, width: textWidth, height: 12),
-            withAttributes: metaAttributes
-        )
-        NSGraphicsContext.restoreGraphicsState()
     }
-
-
-    func drawToast(in context: CGContext) {
-        guard let toastText else { return }
-        let font = NSFont.systemFont(ofSize: 12, weight: .medium)
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: NSColor.white,
-        ]
-        let textSize = (toastText as NSString).size(withAttributes: attributes)
-        let pillSize = CGSize(width: textSize.width + 30, height: textSize.height + 17)
-        let rect = CGRect(
-            x: (bounds.width - pillSize.width) / 2,
-            y: 54,
-            width: pillSize.width,
-            height: pillSize.height
-        )
-        UITheme.drawBadge(
-            text: toastText,
-            font: font,
-            textColor: NSColor.white,
-            in: rect,
-            fill: NSColor.controlAccentColor.withAlphaComponent(0.95),
-            radius: 9,
-            insets: CGSize(width: 15, height: 8.5)
-        )
-        _ = context
-    }
-
 }
+

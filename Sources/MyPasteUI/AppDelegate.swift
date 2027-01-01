@@ -236,7 +236,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
             NSStatusBar.system.removeStatusItem(old)
             statusItem = nil
         }
-        let theme = settings.interfaceTheme
+        let theme = settings.menuBarTheme
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = item.button {
             button.image = MenuBarIcon.image(theme: theme)
@@ -258,7 +258,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
     }
 
     private func applyAppIconThemeIfNeeded() {
-        let theme = settings.interfaceTheme
+        let theme = settings.menuBarTheme
         guard appliedAppIconTheme != theme else { return }
         appliedAppIconTheme = theme
         NSApp.applicationIconImage = MenuBarIcon.appIconImage(theme: theme)
@@ -269,7 +269,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
     }
 
     @objc private func refreshStatusItemTooltip() {
-        if appliedStatusMenuTheme != settings.interfaceTheme {
+        if appliedStatusMenuTheme != settings.menuBarTheme {
             setupStatusItem()
         } else {
             applyAppIconThemeIfNeeded()
@@ -352,7 +352,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
         guard Date().timeIntervalSince(lastStatusPopoverClose) > 0.25 else { return }
 
         closeStatusMenus()
-        let isStack = settings.interfaceTheme == .stack
+        let isStack = settings.menuBarTheme == .stack
         var captureItems: [StatusMenuItemModel] = [
             StatusMenuItemModel(id: "capture", title: "截图", symbol: "viewfinder", shortcut: settings.captureShortcut.displayString) { [weak self] in self?.captureRegion() },
             StatusMenuItemModel(id: "fullscreen", title: "全屏截图", symbol: "rectangle.dashed", shortcut: settings.fullScreenShortcut.displayString) { [weak self] in self?.captureFullScreen() },
@@ -397,7 +397,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
 
         let granted = ScreenPermission.isGranted
         let (popover, panel) = StatusMenuPopoverFactory.makePopover(
-            theme: settings.interfaceTheme,
+            theme: settings.menuBarTheme,
             sections: sections,
             submenus: ["delay": delayChildren, "pins": pinChildren],
             footerStatusTitle: granted ? "屏幕录制权限：已开启" : "屏幕录制权限：未开启 · 去开启",

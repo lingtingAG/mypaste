@@ -178,6 +178,93 @@ final class MotionTests: XCTestCase {
         XCTAssertEqual(container?.opacity, 1, "页面容器的模型 opacity 必须是终态 1")
     }
 
+    // MARK: - 减少动态效果与键盘焦点（HIG Motion / Primer Motion & Focus）
+
+    override func tearDown() {
+        UITheme.Motion.reduceMotionOverrideForTesting = nil
+        super.tearDown()
+    }
+
+    func testFadeInReducedMotionSkipsSlideAndKeepsFinalOpacity() {
+        UITheme.Motion.reduceMotionOverrideForTesting = true
+        let layer = CALayer()
+        layer.opacity = 1
+        UITheme.Motion.fadeIn(layer, duration: 0.2, distance: 12)
+        XCTAssertNil(layer.animation(forKey: "mypaste.slideIn"), "减少动态效果下不得播放位移")
+        let fade = layer.animation(forKey: "mypaste.fadeIn") as? CABasicAnimation
+        XCTAssertNotNil(fade)
+        XCTAssertEqual(fade?.duration ?? -1, UITheme.Motion.reducedCrossfade, accuracy: 0.001)
+        XCTAssertEqual(layer.opacity, 1)
+    }
+
+    func testFadeOutReducedMotionStillCompletesAsynchronously() {
+        UITheme.Motion.reduceMotionOverrideForTesting = true
+        let layer = CALayer()
+        layer.opacity = 1
+        let done = expectation(description: "reduce motion fadeOut 结束")
+        var sync = true
+        UITheme.Motion.fadeOut(layer, duration: 0.2) {
+            sync = false
+            done.fulfill()
+        }
+        XCTAssertTrue(sync)
+        let fade = layer.animation(forKey: "mypaste.fadeOut") as? CABasicAnimation
+        XCTAssertEqual(fade?.duration ?? -1, UITheme.Motion.reducedCrossfade, accuracy: 0.001)
+        wait(for: [done], timeout: 1)
+    }
+
+    func testCountdownReduceMotionUsesOpacityOnlyWithoutScale() {
+        UITheme.Motion.reduceMotionOverrideForTesting = true
+        let view = CountdownView(frame: NSRect(x: 0, y: 0, width: 180, height: 188))
+        view.seconds = 3
+        view.seconds = 2
+        XCTAssertNil(view.layer?.animation(forKey: "mypaste.countdown.scale"), "减少动态效果下倒计时不做缩放")
+        XCTAssertNotNil(view.layer?.animation(forKey: "mypaste.countdown.opacity"))
+        XCTAssertEqual(view.layer?.opacity ?? 0, 1, accuracy: 0.001)
+    }
+
+    func testThemeCardsKeyboardAndVoiceOverPressSelectTheme() throws {
+        let suite = "com.mypaste.tests.motion.focus.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        let controller = PreferencesWindowController(settings: settings, onHotkeysChanged: { [] })
+        defer { controller.window?.close() }
+        _ = controller.makeSnapshotContentView(pageIndex: PreferencesPage.system.rawValue)
+        let window = try XCTUnwrap(controller.window)
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil) }
+        let root = try XCTUnwrap(window.contentView)
+
+        func findView(_ label: String, in view: NSView) -> NSView? {
+            if view.accessibilityLabel() == label { return view }
+            for sub in view.subviews {
+                if let hit = findView(label, in: sub) { return hit }
+            }
+            return nil
+        }
+
+        let toolbarCard = try XCTUnwrap(findView("截图工具栏样式 方案 C · 叠层卡片", in: root))
+        XCTAssertEqual(toolbarCard.accessibilityRole(), .button)
+        XCTAssertTrue(toolbarCard.acceptsFirstResponder)
+        XCTAssertTrue(window.makeFirstResponder(toolbarCard))
+        XCTAssertTrue(window.firstResponder === toolbarCard)
+        XCTAssertTrue(toolbarCard.accessibilityPerformPress(), "VoiceOver 按下动作必须触发卡片选择")
+        XCTAssertEqual(settings.toolbarTheme, .stack)
+
+        let recorder = ShortcutRecorderButton(shortcut: .capture, settingsTheme: .crosshair)
+        root.addSubview(recorder)
+        XCTAssertTrue(recorder.acceptsFirstResponder)
+        XCTAssertTrue(window.makeFirstResponder(recorder))
+        XCTAssertTrue(window.firstResponder === recorder)
+        let ring = recorder.layer?.sublayers?.compactMap { $0 as? CAShapeLayer }.first
+        XCTAssertNotNil(ring, "录制框应带图层焦点环，而不改 NSButton 默认绘制")
+        XCTAssertEqual(ring?.isHidden, false, "获得键盘焦点后焦点环必须可见")
+        window.makeFirstResponder(nil)
+        XCTAssertEqual(ring?.isHidden, true, "失去焦点后焦点环必须隐藏")
+    }
+
     // MARK: - 辅助
 
     /// 页面容器图层：滚动视图自身优先，没有图层时用文档视图

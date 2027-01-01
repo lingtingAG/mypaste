@@ -66,7 +66,7 @@ final class ToolbarButton: NSView {
         symbolNames: [String],
         tooltip: String,
         accessibilityLabel: String,
-        theme: InterfaceTheme = AppSettings.shared.interfaceTheme,
+        theme: InterfaceTheme = AppSettings.shared.toolbarTheme,
         labelText: String? = nil
     ) {
         self.theme = theme
@@ -383,7 +383,7 @@ private final class WidthDotButton: NSButton {
     }
     private var trackingAreaRef: NSTrackingArea?
 
-    init(width: CGFloat, theme: InterfaceTheme = AppSettings.shared.interfaceTheme) {
+    init(width: CGFloat, theme: InterfaceTheme = AppSettings.shared.toolbarTheme) {
         self.lineWidth = width
         self.theme = theme
         super.init(frame: NSRect(x: 0, y: 0, width: 21, height: 22))
@@ -804,8 +804,22 @@ private final class ToolbarPodView: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 }
 
-public final class EditorToolbarView: NSView {
+public final class EditorToolbarView: NSView, MaterialPanelContent {
     public weak var delegate: EditorToolbarDelegate?
+    /// 主题变化重建布局完成后回调宿主重新排外框：材质模式下 bar 尺寸由外层约束决定，宿主需要拿到新 intrinsicContentSize
+    var onThemeDidRebuild: (() -> Void)?
+
+    var drawsPanelBackground = true {
+        didSet {
+            guard drawsPanelBackground != oldValue else { return }
+            if drawsPanelBackground, let layer {
+                UITheme.applyPanelShadow(to: layer)
+            } else {
+                layer?.shadowOpacity = 0
+            }
+            needsDisplay = true
+        }
+    }
 
     private var toolButtons: [Tool: ToolbarButton] = [:]
     private var colorButtons: [ColorSwatchButton] = []
@@ -836,7 +850,7 @@ public final class EditorToolbarView: NSView {
     public override var isFlipped: Bool { true }
 
     public init() {
-        appliedTheme = AppSettings.shared.interfaceTheme
+        appliedTheme = AppSettings.shared.toolbarTheme
         super.init(frame: NSRect(x: 0, y: 0, width: 544, height: 72))
         appearance = NSAppearance(named: .darkAqua)
         wantsLayer = true
@@ -861,8 +875,8 @@ public final class EditorToolbarView: NSView {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            guard let self, self.appliedTheme != AppSettings.shared.interfaceTheme else { return }
-            self.appliedTheme = AppSettings.shared.interfaceTheme
+            guard let self, self.appliedTheme != AppSettings.shared.toolbarTheme else { return }
+            self.appliedTheme = AppSettings.shared.toolbarTheme
             self.buildLayout()
             self.update(
                 tool: self.lastState.tool,
@@ -878,9 +892,12 @@ public final class EditorToolbarView: NSView {
                 mosaicMode: self.lastState.mosaicMode,
                 mosaicLineWidth: self.lastState.mosaicLineWidth
             )
-            let oldMidX = self.frame.midX
-            self.frame.size = self.intrinsicContentSize
-            self.frame.origin.x = oldMidX - self.frame.width / 2
+            if self.translatesAutoresizingMaskIntoConstraints {
+                let oldMidX = self.frame.midX
+                self.frame.size = self.intrinsicContentSize
+                self.frame.origin.x = oldMidX - self.frame.width / 2
+            }
+            self.onThemeDidRebuild?()
         }
     }
 
@@ -924,6 +941,7 @@ public final class EditorToolbarView: NSView {
     }
 
     public override func draw(_ dirtyRect: NSRect) {
+        guard drawsPanelBackground else { return }
         UITheme.drawPanel(in: bounds.insetBy(dx: 0.5, dy: 0.5), radius: layer?.cornerRadius ?? UITheme.panelCornerRadius)
     }
 

@@ -70,7 +70,9 @@ public final class SelectionCanvasView: NSView, EditorToolbarDelegate {
     let mode: CaptureInteractionMode
     let windowDetector = WindowDetector.shared
 
-    var selection: CGRect?
+    var selection: CGRect? {
+        didSet { syncCanvasOverlays() }
+    }
     var annotations: [Annotation] = [] {
         didSet {
             annotationCache = nil
@@ -113,7 +115,9 @@ public final class SelectionCanvasView: NSView, EditorToolbarDelegate {
     /// 拖动期复用稳定曲线前缀，避免长笔迹每帧从头重建整条路径
     let strokePathCache = StrokePathCache()
     let initialTool: Tool
-    var tool: Tool = .move
+    var tool: Tool = .move {
+        didSet { syncCanvasOverlays() }
+    }
     var currentColor = AppSettings.shared.toolColor
     var currentLineWidth = AppSettings.shared.toolLineWidth
     var currentFontSize = AppSettings.shared.toolFontSize
@@ -121,10 +125,18 @@ public final class SelectionCanvasView: NSView, EditorToolbarDelegate {
     var currentMosaicLineWidth = AppSettings.shared.mosaicLineWidth
 
     var dragState: CanvasDragState = .none
-    var cursorPoint: CGPoint?
+    var cursorPoint: CGPoint? {
+        didSet { syncCanvasOverlays() }
+    }
     var hoveredWindow: DetectedWindow?
     var pendingWindowSelection: DetectedWindow?
     var toolbar: EditorToolbarView?
+    /// 挂在画布上的工具栏面板：自绘模式下就是 toolbar 自身，材质模式下是 Material.panel 的包装视图
+    var toolbarContainer: NSView?
+    var toolbarMaterialMounted = false
+    var toolbarThemeMounted: InterfaceTheme?
+    private var toolbarSettingsObserver: NSObjectProtocol?
+    private var toolbarAccessibilityObserver: NSObjectProtocol?
     var textEditingBox: TextEditingBox?
     var editingTextID: UUID?
     var textEditingUndoSnapshot: [Annotation]?
@@ -153,7 +165,19 @@ public final class SelectionCanvasView: NSView, EditorToolbarDelegate {
         return selection.width > 0 && selection.height > 0
     }
 
-    var toastText: String?
+    var toastText: String? {
+        didSet {
+            syncCanvasOverlays()
+            playToastEntranceIfNeeded(previous: oldValue)
+        }
+    }
+    let sizeBadgeOverlayView = SizeBadgeOverlayView()
+    let magnifierInfoOverlayView = MagnifierInfoOverlayView()
+    let toastOverlayView = ToastOverlayView()
+    var sizeBadgePanel: NSView?
+    var magnifierInfoPanel: NSView?
+    var toastPanel: NSView?
+    var overlayPanelsMaterialMounted: Bool?
     var toastOwner: UInt64?
     var toastWorkItem: DispatchWorkItem?
     var trackingAreaRef: NSTrackingArea?
@@ -172,6 +196,33 @@ public final class SelectionCanvasView: NSView, EditorToolbarDelegate {
         wantsLayer = true
         layer?.backgroundColor = NSColor.clear.cgColor
         appearance = NSAppearance(named: .darkAqua)
+        toolbarSettingsObserver = NotificationCenter.default.addObserver(
+            forName: .myPasteSettingsDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.refreshToolbarMaterialIfNeeded()
+            self?.refreshOverlayMaterialIfNeeded()
+        }
+        // NSWorkspace 的无障碍显示选项通知发在 workspace 自己的通知中心，不能挂到 NotificationCenter.default
+        toolbarAccessibilityObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.refreshToolbarMaterialIfNeeded()
+            self?.refreshOverlayMaterialIfNeeded()
+        }
+        refreshOverlayMaterialIfNeeded()
+    }
+
+    deinit {
+        if let toolbarSettingsObserver {
+            NotificationCenter.default.removeObserver(toolbarSettingsObserver)
+        }
+        if let toolbarAccessibilityObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(toolbarAccessibilityObserver)
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -179,6 +230,7 @@ public final class SelectionCanvasView: NSView, EditorToolbarDelegate {
     public override func layout() {
         super.layout()
         layoutToolbar()
+        syncCanvasOverlays()
     }
 
     public override func updateTrackingAreas() {

@@ -88,7 +88,7 @@ extension SelectionCanvasView {
         if mode == .colorPicker {
             return .crosshair
         }
-        if let toolbar, !toolbar.isHidden, toolbar.frame.contains(point) {
+        if let host = toolbarContainer ?? toolbar, !host.isHidden, host.frame.contains(point) {
             return .arrow
         }
         if let selection {

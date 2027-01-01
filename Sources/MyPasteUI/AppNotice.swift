@@ -9,6 +9,8 @@ import AppKit
 public enum AppNotice {
     static var panel: NSPanel?
     private static var dismissWorkItem: DispatchWorkItem?
+    private static weak var noticeContentView: NoticeView?
+    private static var noticeUsesMaterial: Bool?
     private static var lastSignature: String?
     private static var lastShownAt = Date.distantPast
     /// 同一内容的最小重复间隔：清理类错误每次截图都会复现，不应反复提示
@@ -45,8 +47,21 @@ public enum AppNotice {
         dismissWorkItem?.cancel()
         let panel = self.panel ?? makePanel()
         self.panel = panel
-        let view = panel.contentView as? NoticeView
-        view?.update(title: title, detail: detail)
+        let view = noticeContentView ?? (panel.contentView as? NoticeView) ?? NoticeView()
+        noticeContentView = view
+        let useMaterial = Material.usesGlass
+        if noticeUsesMaterial != useMaterial {
+            view.removeFromSuperview()
+            panel.contentView = Material.panel(
+                content: view,
+                cornerRadius: UITheme.noticeCornerRadius,
+                usesMaterial: useMaterial,
+                blendingMode: .behindWindow,
+                drawsShadow: false
+            )
+            noticeUsesMaterial = useMaterial
+        }
+        view.update(title: title, detail: detail)
         let size = NSSize(
             width: NoticeView.panelWidth,
             height: NoticeView.height(for: title, detail: detail)
@@ -57,7 +72,7 @@ public enum AppNotice {
         // 模型终态 = 完全不透明；淡入动画只负责过程表现。
         // 上一次可能正在淡出（dismiss 被取消），先清掉残留动画并复位模型值，
         // 否则提示条会以半透明状态出现，甚至直接看不见。
-        if let layer = view?.layer {
+        if let layer = panel.contentView?.layer {
             layer.removeAllAnimations()
             CATransaction.begin()
             CATransaction.setDisableActions(true)
@@ -65,13 +80,13 @@ public enum AppNotice {
             CATransaction.commit()
         }
         panel.orderFront(nil)
-        if let layer = view?.layer {
+        if let layer = panel.contentView?.layer {
             UITheme.Motion.fadeIn(layer, duration: UITheme.Motion.control, distance: 6)
         }
 
         let work = DispatchWorkItem { [weak panel] in
             guard let panel else { return }
-            guard let layer = (panel.contentView as? NoticeView)?.layer else {
+            guard let layer = panel.contentView?.layer else {
                 panel.orderOut(nil)
                 return
             }
@@ -110,7 +125,17 @@ public enum AppNotice {
         // 不抢焦点、不拦鼠标：覆盖窗上的拖选与取色必须照常工作
         panel.ignoresMouseEvents = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
-        panel.contentView = NoticeView()
+        let view = NoticeView()
+        noticeContentView = view
+        let useMaterial = Material.usesGlass
+        panel.contentView = Material.panel(
+            content: view,
+            cornerRadius: UITheme.noticeCornerRadius,
+            usesMaterial: useMaterial,
+            blendingMode: .behindWindow,
+            drawsShadow: false
+        )
+        noticeUsesMaterial = useMaterial
         return panel
     }
 
@@ -150,7 +175,10 @@ public enum AppNotice {
     }
 }
 
-private final class NoticeView: NSView {
+private final class NoticeView: NSView, MaterialPanelContent {
+    var drawsPanelBackground = true {
+        didSet { needsDisplay = true }
+    }
     static let panelWidth: CGFloat = 380
     private static let paddingX: CGFloat = 20
     private static let paddingY: CGFloat = 14
@@ -219,13 +247,18 @@ private final class NoticeView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let bounds = self.bounds
-        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 12, yRadius: 12)
-        UITheme.panelFill.setFill()
-        path.fill()
-        UITheme.panelStroke.setStroke()
-        path.lineWidth = 1
-        path.stroke()
+        if drawsPanelBackground {
+            let path = NSBezierPath(
+                roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5),
+                xRadius: UITheme.noticeCornerRadius,
+                yRadius: UITheme.noticeCornerRadius
+            )
+            UITheme.panelFill.setFill()
+            path.fill()
+            UITheme.panelStroke.setStroke()
+            path.lineWidth = 1
+            path.stroke()
+        }
 
         NSColor.systemOrange.setFill()
         NSBezierPath(
@@ -254,7 +287,7 @@ private final class NoticeView: NSView {
                 options: [.usesLineFragmentOrigin, .usesFontLeading],
                 attributes: [
                     .font: Self.detailFont,
-                    .foregroundColor: NSColor.white.withAlphaComponent(0.72),
+                    .foregroundColor: NSColor.white.withAlphaComponent(drawsPanelBackground ? 0.72 : UITheme.overlaySecondaryTextGlassAlpha),
                 ]
             )
         }

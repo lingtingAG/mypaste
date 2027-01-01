@@ -386,12 +386,12 @@ public enum DebugSnapshots {
 
     @MainActor
     private static func renderInterfaceThemes(directory: URL, outputs: inout [URL]) throws {
-        let originalTheme = AppSettings.shared.interfaceTheme
-        defer { AppSettings.shared.interfaceTheme = originalTheme }
+        let originalTheme = AppSettings.shared.toolbarTheme
+        defer { AppSettings.shared.toolbarTheme = originalTheme }
 
         var toolbarImages: [(theme: InterfaceTheme, image: CGImage, size: CGSize)] = []
         for theme in [InterfaceTheme.viewfinder, .crosshair, .stack] {
-            AppSettings.shared.interfaceTheme = theme
+            AppSettings.shared.toolbarTheme = theme
             for tool in [Tool.mosaic, Tool.pen] {
                 let toolbar = EditorToolbarView()
                 toolbar.update(
@@ -421,7 +421,7 @@ public enum DebugSnapshots {
                 window.close()
             }
         }
-        AppSettings.shared.interfaceTheme = originalTheme
+        AppSettings.shared.toolbarTheme = originalTheme
 
         let menuA = sampleMenuPanel(theme: .viewfinder)
         menuA.highlightRow(matchingTitle: "截图")

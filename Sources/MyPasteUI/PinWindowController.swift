@@ -34,7 +34,9 @@ final class PinContentView: NSView {
     private var dragState: PinDragState = .none
     private var trackingAreaRef: NSTrackingArea?
     /// HUD 文案：画在已隐藏的视图上等于没有反馈
-    private(set) var hudText: String?
+    private(set) var hudText: String? {
+        didSet { syncHUDOverlay() }
+    }
     private var hudOwner: UInt64?
     private var hudWorkItem: DispatchWorkItem?
     // 连续缩放期间不重绘整图，由 WindowServer 拉伸已有 backing store
@@ -48,14 +50,34 @@ final class PinContentView: NSView {
 
     private let handleSize: CGFloat = 7
     private let handleHitSlop: CGFloat = 9
+    private let hudOverlayView = PinHUDOverlayView()
+    private var hudPanel: NSView?
+    private var hudMaterialMounted: Bool?
+    private var hudSettingsObserver: NSObjectProtocol?
+    private var hudAccessibilityObserver: NSObjectProtocol?
 
     init(backing: PinImageBacking, originalText: String?) {
         self.backing = backing
         self.originalText = originalText
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = 4
+        layer?.cornerRadius = UITheme.pinCornerRadius
         layer?.masksToBounds = false
+        hudSettingsObserver = NotificationCenter.default.addObserver(
+            forName: .myPasteSettingsDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.refreshHUDMaterial()
+        }
+        hudAccessibilityObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.refreshHUDMaterial()
+        }
+        refreshHUDMaterial()
         // 后台重采样完成后位图才可用：收到通知就重画（回调在主线程）
         backing.onDisplayReady = { [weak self] in
             self?.needsDisplay = true
@@ -74,6 +96,66 @@ final class PinContentView: NSView {
     override var acceptsFirstResponder: Bool { true }
     override var isOpaque: Bool { false }
 
+    deinit {
+        if let hudSettingsObserver {
+            NotificationCenter.default.removeObserver(hudSettingsObserver)
+        }
+        if let hudAccessibilityObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(hudAccessibilityObserver)
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        syncHUDOverlay()
+    }
+
+    static func hudOverlayRect(for text: String, in size: CGSize) -> CGRect {
+        let font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+        let textSize = (text as NSString).size(withAttributes: [.font: font])
+        return CGRect(
+            x: (size.width - textSize.width - 22) / 2,
+            y: size.height - 34,
+            width: textSize.width + 22,
+            height: 24
+        )
+    }
+
+    private func refreshHUDMaterial() {
+        let useMaterial = Material.usesGlass
+        if hudMaterialMounted == useMaterial, hudPanel != nil {
+            syncHUDOverlay()
+            return
+        }
+        hudPanel?.removeFromSuperview()
+        let panel = Material.panel(
+            content: hudOverlayView,
+            cornerRadius: UITheme.pinHUDCornerRadius,
+            usesMaterial: useMaterial,
+            blendingMode: .withinWindow,
+            drawsShadow: false,
+            passesMouseThrough: true
+        )
+        hudPanel = panel
+        hudMaterialMounted = useMaterial
+        addSubview(panel)
+        syncHUDOverlay()
+    }
+
+    private func syncHUDOverlay() {
+        guard let panel = hudPanel else { return }
+        guard let hudText else {
+            if !panel.isHidden { panel.isHidden = true }
+            return
+        }
+        hudOverlayView.text = hudText
+        let rect = Self.hudOverlayRect(for: hudText, in: bounds.size)
+        if !panel.frame.equalTo(rect) {
+            panel.frame = rect
+        }
+        if panel.isHidden { panel.isHidden = false }
+    }
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let trackingAreaRef { removeTrackingArea(trackingAreaRef) }
@@ -85,7 +167,7 @@ final class PinContentView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
-        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 4, yRadius: 4)
+        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: UITheme.pinCornerRadius, yRadius: UITheme.pinCornerRadius)
         let display = backing.currentDisplayImage
         // 未上屏的离屏渲染（快照 / 预览）：后台重采样还没回来，按旧路径同步重采样一份，
         // 结果与上屏终态一致；已上屏时用中性灰占位，避免主线程同步整图缩放
@@ -113,7 +195,7 @@ final class PinContentView: NSView {
         context.restoreGState()
 
         NSColor.white.withAlphaComponent(isHovering ? 0.55 : 0.22).setStroke()
-        let border = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 4, yRadius: 4)
+        let border = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: UITheme.pinCornerRadius, yRadius: UITheme.pinCornerRadius)
         border.lineWidth = 1
         border.stroke()
 
@@ -128,26 +210,6 @@ final class PinContentView: NSView {
             }
         }
 
-        if let hudText {
-            let font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
-            let attributes: [NSAttributedString.Key: Any] = [
-                .font: font,
-                .foregroundColor: NSColor.white,
-            ]
-            let textSize = (hudText as NSString).size(withAttributes: attributes)
-            let rect = CGRect(
-                x: (bounds.width - textSize.width - 22) / 2,
-                y: bounds.height - 34,
-                width: textSize.width + 22,
-                height: 24
-            )
-            NSColor(calibratedWhite: 0.06, alpha: 0.82).setFill()
-            NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6).fill()
-            (hudText as NSString).draw(
-                at: CGPoint(x: rect.minX + 11, y: rect.minY + 5),
-                withAttributes: attributes
-            )
-        }
     }
 
     /// 贴图出现：轻微上移 + 淡入。模型终态先设好，动画只负责过程表现。
@@ -950,5 +1012,44 @@ public final class PinWindowController: NSWindowController, NSWindowDelegate {
         guard !didRequestClose else { return }
         didRequestClose = true
         onCloseRequested?(self)
+    }
+}
+
+
+private final class PinHUDOverlayView: NSView, MaterialPanelContent {
+    var drawsPanelBackground = true {
+        didSet { needsDisplay = true }
+    }
+    var text: String = "" {
+        didSet { needsDisplay = true }
+    }
+
+    override var isFlipped: Bool { true }
+    override var isOpaque: Bool { false }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.clear.cgColor
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+        if drawsPanelBackground {
+            UITheme.pinHUDFill.setFill()
+            NSBezierPath(
+                roundedRect: bounds,
+                xRadius: UITheme.pinHUDCornerRadius,
+                yRadius: UITheme.pinHUDCornerRadius
+            ).fill()
+        }
+        (text as NSString).draw(
+            at: CGPoint(x: 11, y: 5),
+            withAttributes: [.font: font, .foregroundColor: NSColor.white]
+        )
     }
 }

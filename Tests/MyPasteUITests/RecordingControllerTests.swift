@@ -532,7 +532,7 @@ final class RecordingControllerTests: XCTestCase {
         controller.toggle()
         await waitAsyncUntil("倒计时面板出现", timeout: 2) { self.visibleCountdownPanels().count == 1 }
         let panel = try XCTUnwrap(visibleCountdownPanels().first)
-        let view = try XCTUnwrap(panel.contentView as? CountdownView)
+        let view = try XCTUnwrap(panel.contentView?.descendants(of: CountdownView.self).first)
         let event = try XCTUnwrap(NSEvent.mouseEvent(
             with: .leftMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
             windowNumber: panel.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
@@ -660,14 +660,14 @@ final class RecordingControllerTests: XCTestCase {
 
     private func visibleCountdownPanels() -> [NSPanel] {
         NSApp.windows.compactMap { window -> NSPanel? in
-            guard let panel = window as? NSPanel, panel.isVisible, panel.contentView is CountdownView else { return nil }
+            guard let panel = window as? NSPanel, panel.isVisible, panel.contentView?.descendants(of: CountdownView.self).first != nil else { return nil }
             return panel
         }
     }
 
     private func closeAllCountdownOverlays() {
         for window in NSApp.windows {
-            guard let panel = window as? NSPanel, let view = panel.contentView as? CountdownView else { continue }
+            guard let panel = window as? NSPanel, let view = panel.contentView?.descendants(of: CountdownView.self).first else { continue }
             view.onCancel?()
             panel.orderOut(nil)
         }

@@ -11,6 +11,12 @@ final class TextEditingBox: NSView, NSTextFieldDelegate {
     private var maxTextWidth: CGFloat
     private let textWidthCap: CGFloat
     private var dragAnchor: (mouse: CGPoint, origin: CGPoint)?
+    private var headerView: TextEditingHeaderView?
+    private var headerPanel: NSView?
+    private var bodyStrokeOverlay: BodyStrokeOverlayView?
+    private var headerMaterialMounted: Bool?
+    private var settingsObserver: NSObjectProtocol?
+    private var accessibilityObserver: NSObjectProtocol?
 
     var constrainOrigin: ((CGPoint, CGSize) -> CGPoint)?
     var onOriginChanged: (() -> Void)?
@@ -61,6 +67,21 @@ final class TextEditingBox: NSView, NSTextFieldDelegate {
         // 图层化：出现动效（淡入）作用在 layer 上
         wantsLayer = true
         addSubview(textField)
+        refreshHeaderMaterial()
+        settingsObserver = NotificationCenter.default.addObserver(
+            forName: .myPasteSettingsDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.refreshHeaderMaterial()
+        }
+        accessibilityObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.refreshHeaderMaterial()
+        }
         updatePlaceholder()
         layoutContents()
         resizeToFitText()
@@ -89,6 +110,7 @@ final class TextEditingBox: NSView, NSTextFieldDelegate {
 
     func updateFontSize(_ size: CGFloat) {
         fontSize = TextMetrics.clampedFontSize(size)
+        headerView?.fontSizeText = "\(Int(fontSize)) pt"
         textField.font = TextMetrics.font(size: fontSize)
         updatePlaceholder()
         let bodyHeight = Self.bodyHeight(for: fontSize)
@@ -166,69 +188,61 @@ final class TextEditingBox: NSView, NSTextFieldDelegate {
         addCursorRect(body, cursor: .iBeam)
     }
 
-    override func draw(_ dirtyRect: NSRect) {
-        super.draw(dirtyRect)
-        let outer = bounds.insetBy(dx: 0.5, dy: 0.5)
-        let headerRect = CGRect(
-            x: outer.minX,
-            y: outer.minY,
-            width: outer.width,
-            height: Self.headerHeight
-        )
-        let headerPath = NSBezierPath(roundedRect: headerRect, xRadius: 5, yRadius: 5)
-        UITheme.panelFill.setFill()
-        headerPath.fill()
-
-        let bodyRect = CGRect(
-            x: outer.minX,
-            y: Self.headerHeight + 0.5,
-            width: outer.width,
-            height: max(0, outer.height - Self.headerHeight - 1)
-        )
-        let bodyPath = NSBezierPath(roundedRect: bodyRect, xRadius: 4, yRadius: 4)
-        bodyPath.setLineDash([4, 3], count: 2, phase: 0)
-        bodyPath.lineWidth = 1.2
-        NSColor.controlAccentColor.withAlphaComponent(0.95).setStroke()
-        bodyPath.stroke()
-
-        drawHeader()
+    override func layout() {
+        super.layout()
+        layoutHeaderPanel()
     }
 
-    private func drawHeader() {
-        let gripColor = NSColor.white.withAlphaComponent(0.38)
-        gripColor.setFill()
-        for row in 0..<2 {
-            for column in 0..<2 {
-                let dot = CGRect(
-                    x: 9 + CGFloat(column) * 4,
-                    y: 8 + CGFloat(row) * 4,
-                    width: 2,
-                    height: 2
-                )
-                NSBezierPath(ovalIn: dot).fill()
+    deinit {
+        if let settingsObserver {
+            NotificationCenter.default.removeObserver(settingsObserver)
+        }
+        if let accessibilityObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(accessibilityObserver)
+        }
+    }
+
+    private func refreshHeaderMaterial() {
+        let useMaterial = Material.usesGlass
+        if headerMaterialMounted == useMaterial, headerPanel != nil {
+            layoutHeaderPanel()
+            return
+        }
+        headerPanel?.removeFromSuperview()
+        let view = TextEditingHeaderView(fontSize: fontSize)
+        let panel = Material.panel(
+            content: view,
+            cornerRadius: UITheme.textHeaderCornerRadius,
+            usesMaterial: useMaterial,
+            drawsShadow: false,
+            passesMouseThrough: true
+        )
+        headerView = view
+        headerPanel = panel
+        headerMaterialMounted = useMaterial
+        addSubview(panel, positioned: .below, relativeTo: textField)
+        if bodyStrokeOverlay == nil {
+            let overlay = BodyStrokeOverlayView(frame: bounds)
+            bodyStrokeOverlay = overlay
+            addSubview(overlay)
+        }
+        layoutHeaderPanel()
+    }
+
+    private func layoutHeaderPanel() {
+        if let panel = headerPanel {
+            // 顶栏底边画在 y = headerHeight + 0.5，框高多留 1pt 避免圆角抗锯齿被 bounds 裁掉
+            let rect = CGRect(x: 0, y: 0, width: bounds.width, height: Self.headerHeight + 1)
+            if !panel.frame.equalTo(rect) {
+                panel.frame = rect
             }
         }
-
-        let dragAttributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 10.5, weight: .medium),
-            .foregroundColor: NSColor.white.withAlphaComponent(0.72),
-        ]
-        ("拖动" as NSString).draw(
-            at: CGPoint(x: 21, y: 4),
-            withAttributes: dragAttributes
-        )
-
-        let sizeText = "\(Int(fontSize)) pt"
-        let sizeFont = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
-        let sizeAttributes: [NSAttributedString.Key: Any] = [
-            .font: sizeFont,
-            .foregroundColor: NSColor.white.withAlphaComponent(0.58),
-        ]
-        let sizeWidth = (sizeText as NSString).size(withAttributes: sizeAttributes).width
-        (sizeText as NSString).draw(
-            at: CGPoint(x: bounds.width - sizeWidth - 9, y: 4.5),
-            withAttributes: sizeAttributes
-        )
+        if let overlay = bodyStrokeOverlay {
+            let rect = CGRect(origin: .zero, size: bounds.size)
+            if !overlay.frame.equalTo(rect) {
+                overlay.frame = rect
+            }
+        }
     }
 
     private func updatePlaceholder() {
@@ -269,6 +283,7 @@ final class TextEditingBox: NSView, NSTextFieldDelegate {
             width: fieldWidth,
             height: height
         )
+        layoutHeaderPanel()
         window?.invalidateCursorRects(for: self)
     }
 
@@ -314,5 +329,102 @@ final class TextEditingBox: NSView, NSTextFieldDelegate {
         resizeToFitText()
         needsDisplay = true
         onTextChanged?()
+    }
+}
+
+private final class TextEditingHeaderView: NSView, MaterialPanelContent {
+    var drawsPanelBackground = true {
+        didSet { needsDisplay = true }
+    }
+    var fontSizeText: String {
+        didSet {
+            if fontSizeText != oldValue { needsDisplay = true }
+        }
+    }
+
+    init(fontSize: CGFloat) {
+        self.fontSizeText = "\(Int(fontSize)) pt"
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.clear.cgColor
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var isFlipped: Bool { true }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if drawsPanelBackground {
+            let headerRect = CGRect(x: 0.5, y: 0.5, width: bounds.width - 1, height: TextEditingBox.headerHeight)
+            let headerPath = NSBezierPath(
+                roundedRect: headerRect,
+                xRadius: UITheme.textHeaderCornerRadius,
+                yRadius: UITheme.textHeaderCornerRadius
+            )
+            UITheme.panelFill.setFill()
+            headerPath.fill()
+        }
+
+        NSColor.white.withAlphaComponent(0.38).setFill()
+        for row in 0..<2 {
+            for column in 0..<2 {
+                let dot = CGRect(
+                    x: 9 + CGFloat(column) * 4,
+                    y: 8 + CGFloat(row) * 4,
+                    width: 2,
+                    height: 2
+                )
+                NSBezierPath(ovalIn: dot).fill()
+            }
+        }
+
+        let dragAttributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 10.5, weight: .medium),
+            .foregroundColor: NSColor.white.withAlphaComponent(0.72),
+        ]
+        ("拖动" as NSString).draw(at: CGPoint(x: 21, y: 4), withAttributes: dragAttributes)
+
+        let sizeFont = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
+        let sizeAttributes: [NSAttributedString.Key: Any] = [
+            .font: sizeFont,
+            .foregroundColor: NSColor.white.withAlphaComponent(0.58),
+        ]
+        let sizeWidth = (fontSizeText as NSString).size(withAttributes: sizeAttributes).width
+        (fontSizeText as NSString).draw(
+            at: CGPoint(x: bounds.width - sizeWidth - 9, y: 4.5),
+            withAttributes: sizeAttributes
+        )
+    }
+}
+
+private final class BodyStrokeOverlayView: NSView {
+    override var isFlipped: Bool { true }
+    override var isOpaque: Bool { false }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.clear.cgColor
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let outer = bounds.insetBy(dx: 0.5, dy: 0.5)
+        let bodyRect = CGRect(
+            x: outer.minX,
+            y: TextEditingBox.headerHeight + 0.5,
+            width: outer.width,
+            height: max(0, outer.height - TextEditingBox.headerHeight - 1)
+        )
+        let bodyPath = NSBezierPath(roundedRect: bodyRect, xRadius: 4, yRadius: 4)
+        bodyPath.setLineDash([4, 3], count: 2, phase: 0)
+        bodyPath.lineWidth = 1.2
+        NSColor.controlAccentColor.withAlphaComponent(0.95).setStroke()
+        bodyPath.stroke()
     }
 }

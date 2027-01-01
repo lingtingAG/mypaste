@@ -46,16 +46,26 @@ private final class FillView: NSView {
     }
 }
 
-/// 设置窗口的视觉规范：全部用系统语义色，窗口跟随系统外观。
-///
-/// 上一版是固定浅色值 + 品牌深青强调色并强制窗口为 `.aqua`：深色模式下设置窗口仍是浅的，
-/// 侧栏深青也与标准控件用的系统强调色不一致。品牌深青只留在截图覆盖层与应用图标里。
+/// 设置窗口随皮肤变化的令牌。三套皮肤仍共享 `PrefsTheme` 上的系统语义色底与文字色，并跟随系统浅色/深色。
+struct PrefsTokens {
+    let accent: NSColor
+    let accentText: NSColor
+    let accentSoft: NSColor
+    let navSelectedFill: NSColor
+    let navSelectedText: NSColor
+    let navSelectedIcon: NSColor
+    let cardCornerRadius: CGFloat
+    let controlCornerRadius: CGFloat
+    let navItemCornerRadius: CGFloat
+    let navItemHeight: CGFloat
+}
+
+/// 设置窗口的共享视觉规范：底色、正文、分隔线全部用系统语义色，窗口跟随系统外观；
+/// 随 `settingsTheme` 变化的强调色、侧栏选中态与圆角放在 `PrefsTokens`。
 /// internal：`ShortcutRecorderButton` 也在设置窗口里用，必须和按钮 / 弹出框同一套色。
 enum PrefsTheme {
     /// 页面底：浅色 0.965，与旧固定值（0.961 / 0.965 / 0.973）几乎相同
     static let windowBackground = NSColor.underPageBackgroundColor
-    /// 侧边栏：系统没有侧栏底色语义色，取 `gridColor` 只为它的明度档位（浅色 0.902，旧值 0.925 / 0.933 / 0.949），比页面底深一档
-    static let sidebarBackground = NSColor.gridColor
     /// 分组面板：控件面底色，浅色纯白（旧值 0.992），不画描边
     static let cardBackground = NSColor.controlBackgroundColor
     /// 发丝分隔线（行之间、页脚）
@@ -72,16 +82,12 @@ enum PrefsTheme {
             ? NSColor.tertiaryLabelColor
             : NSColor(srgbRed: 0.36, green: 0.36, blue: 0.36, alpha: 1)
     }
-    /// 唯一强调色：跟随系统强调色，与标准控件同色
-    static let accent = NSColor.controlAccentColor
+    /// 录制中实心底色：固定深青保证配白字在浅/深外观下都高于 6.5:1
+    static let recordingFill = NSColor(srgbRed: 0.043, green: 0.40, blue: 0.38, alpha: 1)
     /// 次按钮底色：浅色 0.965（旧值 0.933 / 0.941 / 0.957），放在面板上才看得出是按钮
     static let secondaryFill = NSColor.underPageBackgroundColor
     static let secondaryHoverFill = NSColor.quaternaryLabelColor
-    static var accentSoft: NSColor { accent.withAlphaComponent(0.12) }
     static var hoverFill: NSColor { NSColor.quaternaryLabelColor }
-
-    static let cardCornerRadius: CGFloat = 10
-    static let controlCornerRadius: CGFloat = 7
     /// 控件统一高度：录制框用它与卡片行里的标准控件对齐
     static let controlHeight: CGFloat = 26
 
@@ -90,6 +96,68 @@ enum PrefsTheme {
     static func display(size: CGFloat, weight: NSFont.Weight = .semibold) -> NSFont {
         NSFont.systemFont(ofSize: size, weight: weight)
     }
+
+    static func dynamicColor(_ light: NSColor, _ dark: NSColor) -> NSColor {
+        NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
+        }
+    }
+
+    static func tokens(for theme: InterfaceTheme) -> PrefsTokens {
+        switch theme {
+        case .viewfinder:
+            let accent = dynamicColor(
+                NSColor(srgbRed: 0.03, green: 0.33, blue: 0.31, alpha: 1),
+                NSColor(srgbRed: 0.36, green: 0.86, blue: 0.78, alpha: 1)
+            )
+            let soft = dynamicColor(
+                NSColor(srgbRed: 0.03, green: 0.33, blue: 0.31, alpha: 0.13),
+                NSColor(srgbRed: 0.36, green: 0.86, blue: 0.78, alpha: 0.13)
+            )
+            return PrefsTokens(
+                accent: accent, accentText: accent, accentSoft: soft,
+                navSelectedFill: soft, navSelectedText: accent, navSelectedIcon: accent,
+                cardCornerRadius: 10, controlCornerRadius: 7, navItemCornerRadius: 7, navItemHeight: 36
+            )
+        case .crosshair:
+            let inverseFill = dynamicColor(
+                NSColor(srgbRed: 0.16, green: 0.17, blue: 0.19, alpha: 1),
+                NSColor(srgbRed: 0.91, green: 0.92, blue: 0.94, alpha: 1)
+            )
+            let inverseInk = dynamicColor(
+                NSColor(srgbRed: 0.98, green: 0.98, blue: 0.98, alpha: 1),
+                NSColor(srgbRed: 0.10, green: 0.11, blue: 0.12, alpha: 1)
+            )
+            let textAccent = dynamicColor(
+                NSColor(srgbRed: 0, green: 0.35, blue: 0.78, alpha: 1),
+                NSColor(srgbRed: 0.42, green: 0.74, blue: 1.0, alpha: 1)
+            )
+            let softAccent = dynamicColor(
+                NSColor(srgbRed: 0, green: 0.35, blue: 0.78, alpha: 0.13),
+                NSColor(srgbRed: 0.42, green: 0.74, blue: 1.0, alpha: 0.13)
+            )
+            return PrefsTokens(
+                accent: NSColor.controlAccentColor, accentText: textAccent, accentSoft: softAccent,
+                navSelectedFill: inverseFill, navSelectedText: inverseInk, navSelectedIcon: inverseInk,
+                cardCornerRadius: 8, controlCornerRadius: 6, navItemCornerRadius: 10, navItemHeight: 34
+            )
+        case .stack:
+            let accent = dynamicColor(
+                NSColor(srgbRed: 0.03, green: 0.33, blue: 0.31, alpha: 1),
+                NSColor(srgbRed: 0.36, green: 0.86, blue: 0.78, alpha: 1)
+            )
+            let soft = dynamicColor(
+                NSColor(srgbRed: 0.03, green: 0.33, blue: 0.31, alpha: 0.14),
+                NSColor(srgbRed: 0.36, green: 0.86, blue: 0.78, alpha: 0.14)
+            )
+            let solidInk = NSColor(srgbRed: 0.98, green: 0.99, blue: 0.99, alpha: 1)
+            return PrefsTokens(
+                accent: accent, accentText: accent, accentSoft: soft,
+                navSelectedFill: recordingFill, navSelectedText: solidInk, navSelectedIcon: solidInk,
+                cardCornerRadius: 14, controlCornerRadius: 10, navItemCornerRadius: 12, navItemHeight: 40
+            )
+        }
+    }
 }
 
 /// 分组面板：只比页面底亮一点的面（surface tint），**不画描边**，行之间用内缩分隔线。
@@ -97,11 +165,13 @@ enum PrefsTheme {
 /// 只负责画底板，行内容由调用方用 `addRow` 追加。
 private final class SettingsCardView: NSView {
     private let stack = NSStackView()
+    private let tokens: PrefsTokens
     private var rowCount = 0
 
     override var isFlipped: Bool { true }
 
-    init() {
+    init(tokens: PrefsTokens) {
+        self.tokens = tokens
         super.init(frame: .zero)
         wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
@@ -124,8 +194,8 @@ private final class SettingsCardView: NSView {
         PrefsTheme.cardBackground.setFill()
         NSBezierPath(
             roundedRect: bounds,
-            xRadius: PrefsTheme.cardCornerRadius,
-            yRadius: PrefsTheme.cardCornerRadius
+            xRadius: tokens.cardCornerRadius,
+            yRadius: tokens.cardCornerRadius
         ).fill()
     }
 
@@ -149,6 +219,7 @@ private final class SettingsCardView: NSView {
 private final class SettingsNavItem: NSView {
     private let title: String
     private let symbolName: String
+    private let tokens: PrefsTokens
     private let iconView = NSImageView()
     private let label = NSTextField(labelWithString: "")
     private var trackingAreaRef: NSTrackingArea?
@@ -163,12 +234,13 @@ private final class SettingsNavItem: NSView {
 
     override var isFlipped: Bool { true }
 
-    init(title: String, symbolName: String) {
+    init(title: String, symbolName: String, tokens: PrefsTokens) {
         self.title = title
         self.symbolName = symbolName
+        self.tokens = tokens
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = PrefsTheme.controlCornerRadius
+        layer?.cornerRadius = tokens.navItemCornerRadius
         translatesAutoresizingMaskIntoConstraints = false
 
         iconView.image = NSImage(
@@ -187,7 +259,7 @@ private final class SettingsNavItem: NSView {
         addSubview(iconView)
         addSubview(label)
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 36),
+            heightAnchor.constraint(equalToConstant: tokens.navItemHeight),
             iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
             iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
             iconView.widthAnchor.constraint(equalToConstant: 18),
@@ -223,61 +295,91 @@ private final class SettingsNavItem: NSView {
     private func updateAppearance(animated: Bool) {
         let fill: NSColor
         if isSelected {
-            fill = PrefsTheme.accentSoft
+            fill = tokens.navSelectedFill
         } else if isHovering {
             fill = PrefsTheme.hoverFill
         } else {
             fill = .clear
         }
         CATransaction.begin()
-        CATransaction.setAnimationDuration(animated ? UITheme.Motion.micro : 0)
+        CATransaction.setAnimationDuration(animated && !UITheme.Motion.reduceMotion ? UITheme.Motion.micro : 0)
         CATransaction.setAnimationTimingFunction(UITheme.Motion.easeOut)
         // 图层颜色是静态 CGColor：动态色必须按本视图当前外观解析
         effectiveAppearance.performAsCurrentDrawingAppearance { layer?.backgroundColor = fill.cgColor }
         CATransaction.commit()
-        label.textColor = isSelected ? PrefsTheme.accent : PrefsTheme.primaryText
-        iconView.contentTintColor = isSelected ? PrefsTheme.accent : PrefsTheme.secondaryText
+        label.textColor = isSelected ? tokens.navSelectedText : PrefsTheme.primaryText
+        iconView.contentTintColor = isSelected ? tokens.navSelectedIcon : PrefsTheme.secondaryText
     }
 }
 
-/// 主题选择卡片：直观展示三套现成主题（图标 + 名称 + 迷你工具条预览），点击即切换。
+/// 三组主题选择器各自对应的预览对象。
+private enum ThemePreviewKind {
+    case menuBar
+    case settings
+    case toolbar
+
+    var groupTitle: String {
+        switch self {
+        case .menuBar: return "菜单栏"
+        case .settings: return "设置界面"
+        case .toolbar: return "截图工具栏"
+        }
+    }
+
+    func subtitle(for theme: InterfaceTheme) -> String {
+        switch (self, theme) {
+        case (.menuBar, .viewfinder): return "取景框与石青菜单"
+        case (.menuBar, .crosshair): return "准星与简洁菜单"
+        case (.menuBar, .stack): return "叠层与卡片菜单"
+        case (.settings, .viewfinder): return "深青强调与柔和选中"
+        case (.settings, .crosshair): return "系统强调与反白选中"
+        case (.settings, .stack): return "实心胶囊与大圆角"
+        case (.toolbar, .viewfinder): return "深青块选紧排按钮"
+        case (.toolbar, .crosshair): return "白胶囊反白与描边"
+        case (.toolbar, .stack): return "胶囊舱分组大圆角"
+        }
+    }
+}
+
+/// 主题选项卡：按所属组画出对应界面的迷你预览，点击即切换该组主题。
 private final class ThemeOptionCardView: NSView {
     let theme: InterfaceTheme
+    private let kind: ThemePreviewKind
+    private let tokens: PrefsTokens
     var isSelected = false { didSet { needsDisplay = true } }
     private var isHovering = false { didSet { needsDisplay = true } }
     var onSelect: ((InterfaceTheme) -> Void)?
     private var trackingAreaRef: NSTrackingArea?
+    private var hasKeyboardFocusRing = false
+    private var suppressFocusRingForMouse = false
 
     override var isFlipped: Bool { true }
+    override var acceptsFirstResponder: Bool { true }
 
-    init(theme: InterfaceTheme) {
+    init(theme: InterfaceTheme, kind: ThemePreviewKind, tokens: PrefsTokens) {
         self.theme = theme
+        self.kind = kind
+        self.tokens = tokens
         super.init(frame: .zero)
-        setAccessibilityLabel("主题 \(theme.title)")
+        setAccessibilityRole(.button)
+        setAccessibilityLabel("\(kind.groupTitle)样式 \(theme.title)")
+        setAccessibilityHelp("按空格或回车切换为\(theme.title)")
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override func draw(_ dirtyRect: NSRect) {
-        let bg: NSColor = isSelected ? PrefsTheme.accentSoft : (isHovering ? PrefsTheme.secondaryHoverFill : PrefsTheme.secondaryFill)
+        let bg: NSColor = isSelected ? tokens.accentSoft : (isHovering ? PrefsTheme.secondaryHoverFill : PrefsTheme.secondaryFill)
         bg.setFill()
-        let card = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 10, yRadius: 10)
+        let radius = min(tokens.controlCornerRadius + 3, 12)
+        let card = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: radius, yRadius: radius)
         card.fill()
-        (isSelected ? PrefsTheme.accent : PrefsTheme.controlBorder).setStroke()
+        (isSelected ? tokens.accent : PrefsTheme.controlBorder).setStroke()
         card.lineWidth = isSelected ? 1.6 : 1
         card.stroke()
 
-        // 菜单栏图标（放大预览）
-        if let context = NSGraphicsContext.current?.cgContext {
-            context.saveGState()
-            context.translateBy(x: 12, y: 11)
-            context.scaleBy(x: 1.35, y: 1.35)
-            (isSelected ? PrefsTheme.accent : PrefsTheme.primaryText).set()
-            MenuBarIcon.draw(in: context, theme: theme)
-            context.restoreGState()
-        }
+        drawHeaderIcon()
 
-        // 短标题：避免「方案 A · 取景框」在 184pt 卡片里与图标挤在一起
         let shortTitle: String
         switch theme {
         case .viewfinder: shortTitle = "A · 取景框"
@@ -285,33 +387,187 @@ private final class ThemeOptionCardView: NSView {
         case .stack: shortTitle = "C · 叠层卡片"
         }
         (shortTitle as NSString).draw(
-            at: CGPoint(x: 44, y: 18),
-            withAttributes: [.font: NSFont.systemFont(ofSize: 12.5, weight: .semibold), .foregroundColor: isSelected ? PrefsTheme.accent : PrefsTheme.primaryText]
+            at: CGPoint(x: 32, y: 10),
+            withAttributes: [
+                .font: NSFont.systemFont(ofSize: 11.5, weight: .semibold),
+                .foregroundColor: isSelected ? tokens.accentText : PrefsTheme.primaryText,
+            ]
         )
-        (theme.summary as NSString).draw(
-            at: CGPoint(x: 12, y: 48),
-            withAttributes: [.font: NSFont.systemFont(ofSize: 10.5, weight: .regular), .foregroundColor: PrefsTheme.secondaryText]
+        (kind.subtitle(for: theme) as NSString).draw(
+            at: CGPoint(x: 8, y: 34),
+            withAttributes: [.font: NSFont.systemFont(ofSize: 10, weight: .regular), .foregroundColor: PrefsTheme.secondaryText]
         )
 
-        // 迷你工具栏预览条
-        let miniBar = NSRect(x: 12, y: 72, width: 96, height: 20)
-        NSColor(srgbRed: 0.09, green: 0.09, blue: 0.10, alpha: 1).setFill()
-        NSBezierPath(roundedRect: miniBar, xRadius: theme == .crosshair ? 7 : 5, yRadius: theme == .crosshair ? 7 : 5).fill()
-        for index in 0..<3 {
-            let bRect = NSRect(x: miniBar.minX + 5 + CGFloat(index) * 14, y: miniBar.minY + 4, width: 11, height: 12)
-            if index == 1 {
-                (theme == .crosshair ? NSColor.white : PrefsTheme.accent).setFill()
-            } else {
-                NSColor.white.withAlphaComponent(0.16).setFill()
+        let strip = NSRect(x: 8, y: 55, width: bounds.width - 16, height: 30)
+        switch kind {
+        case .menuBar: drawMenuPreview(in: strip)
+        case .settings: drawSettingsPreview(in: strip)
+        case .toolbar: drawToolbarPreview(in: strip)
+        }
+        drawFocusIndicatorIfNeeded()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        suppressFocusRingForMouse = true
+        window?.makeFirstResponder(self)
+        suppressFocusRingForMouse = false
+        hasKeyboardFocusRing = false
+        needsDisplay = true
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 36 || event.keyCode == 49 {
+            onSelect?(theme)
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        onSelect?(theme)
+        return true
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted { hasKeyboardFocusRing = !suppressFocusRingForMouse }
+        needsDisplay = true
+        return accepted
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let accepted = super.resignFirstResponder()
+        if accepted { hasKeyboardFocusRing = false }
+        needsDisplay = true
+        return accepted
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { hasKeyboardFocusRing = false }
+    }
+
+    private func drawFocusIndicatorIfNeeded() {
+        guard hasKeyboardFocusRing, window != nil else { return }
+        // Primer Focus Management：焦点指示需与选中描边区分；用系统焦点色、外晕和内缩间隔避免误读为第二张选中卡
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let haloRect = bounds.insetBy(dx: 3.5, dy: 3.5)
+            let radius = max(3, min(tokens.controlCornerRadius + 3, 12) - 2.5)
+            NSColor.controlAccentColor.withAlphaComponent(0.28).setStroke()
+            let halo = NSBezierPath(roundedRect: haloRect, xRadius: radius, yRadius: radius)
+            halo.lineWidth = 4
+            halo.stroke()
+
+            NSColor.controlAccentColor.setStroke()
+            let ring = NSBezierPath(roundedRect: haloRect, xRadius: radius, yRadius: radius)
+            ring.lineWidth = 1.5
+            ring.stroke()
+        }
+    }
+
+    private func drawHeaderIcon() {
+        switch kind {
+        case .menuBar:
+            if let context = NSGraphicsContext.current?.cgContext {
+                context.saveGState()
+                context.translateBy(x: 9, y: 8)
+                context.scaleBy(x: 1.2, y: 1.2)
+                (isSelected ? tokens.accent : PrefsTheme.primaryText).set()
+                MenuBarIcon.draw(in: context, theme: theme)
+                context.restoreGState()
             }
-            NSBezierPath(roundedRect: bRect, xRadius: 3, yRadius: 3).fill()
+        case .settings:
+            let pt = PrefsTheme.tokens(for: theme)
+            let box = NSRect(x: 8, y: 8, width: 22, height: 21)
+            PrefsTheme.cardBackground.setFill()
+            NSBezierPath(roundedRect: box, xRadius: 4, yRadius: 4).fill()
+            (pt.navSelectedFill).setFill()
+            NSBezierPath(roundedRect: NSRect(x: box.minX + 3, y: box.minY + 5, width: 8, height: 7), xRadius: 2, yRadius: 2).fill()
+            pt.navSelectedText.setFill()
+            NSRect(x: box.minX + 5, y: box.minY + 8, width: 4, height: 1.5).fill()
+            PrefsTheme.controlBorder.setStroke()
+            let border = NSBezierPath(roundedRect: box.insetBy(dx: 0.5, dy: 0.5), xRadius: 4, yRadius: 4)
+            border.lineWidth = 1
+            border.stroke()
+            PrefsTheme.secondaryText.setFill()
+            NSRect(x: box.minX + 13, y: box.minY + 6, width: 6, height: 2).fill()
+            NSRect(x: box.minX + 13, y: box.minY + 12, width: 5, height: 2).fill()
+        case .toolbar:
+            let t = UITheme.tokens(for: theme)
+            let box = NSRect(x: 8, y: 8, width: 22, height: 21)
+            UITheme.panelFill.setFill()
+            NSBezierPath(roundedRect: box, xRadius: 5, yRadius: 5).fill()
+            t.selectedFill.setFill()
+            NSBezierPath(roundedRect: NSRect(x: box.minX + 3, y: box.minY + 5, width: 8, height: 11), xRadius: 2, yRadius: 2).fill()
+            NSColor.white.withAlphaComponent(0.35).setFill()
+            NSBezierPath(roundedRect: NSRect(x: box.minX + 13, y: box.minY + 5, width: 6, height: 11), xRadius: 2, yRadius: 2).fill()
         }
-        if theme == .crosshair {
-            PrefsTheme.accent.setFill()
-            NSRect(x: miniBar.minX + 24, y: miniBar.minY + 8, width: 3, height: 4).fill()
+    }
+
+    private func drawMenuPreview(in strip: NSRect) {
+        let t = UITheme.tokens(for: theme)
+        t.menuPanelFill.setFill()
+        NSBezierPath(roundedRect: strip, xRadius: 5, yRadius: 5).fill()
+        if t.menuUsesCards {
+            NSColor.white.setFill()
+            NSBezierPath(roundedRect: strip.insetBy(dx: 2, dy: 2), xRadius: UITheme.menuCardCornerRadius, yRadius: UITheme.menuCardCornerRadius).fill()
         }
-        PrefsTheme.accent.setFill()
-        NSBezierPath(roundedRect: NSRect(x: miniBar.maxX - 28, y: miniBar.minY + 3, width: 23, height: 14), xRadius: theme == .crosshair ? 7 : 4, yRadius: theme == .crosshair ? 7 : 4).fill()
+        for index in 0..<3 {
+            let rowY = strip.minY + 4 + CGFloat(index) * 7.5
+            UITheme.menuPrimaryTextColor.withAlphaComponent(index == 0 ? 0.85 : 0.55).setFill()
+            NSRect(x: strip.minX + 8, y: rowY, width: 32, height: 4).fill()
+            UITheme.keycapFill.setFill()
+            NSBezierPath(roundedRect: NSRect(x: strip.maxX - 22, y: rowY - 1, width: 14, height: 6), xRadius: 2, yRadius: 2).fill()
+        }
+        UITheme.menuCardStroke.setStroke()
+        let stroke = NSBezierPath(roundedRect: strip.insetBy(dx: 0.5, dy: 0.5), xRadius: 5, yRadius: 5)
+        stroke.lineWidth = 1
+        stroke.stroke()
+    }
+
+    private func drawSettingsPreview(in strip: NSRect) {
+        let pt = PrefsTheme.tokens(for: theme)
+        let framePath = NSBezierPath(roundedRect: strip, xRadius: min(pt.cardCornerRadius * 0.5, 7), yRadius: min(pt.cardCornerRadius * 0.5, 7))
+        PrefsTheme.cardBackground.setFill()
+        framePath.fill()
+        pt.navSelectedFill.setFill()
+        NSBezierPath(roundedRect: NSRect(x: strip.minX + 5, y: strip.minY + 6, width: 30, height: 9), xRadius: min(pt.navItemCornerRadius * 0.5, 5), yRadius: min(pt.navItemCornerRadius * 0.5, 5)).fill()
+        pt.navSelectedText.setFill()
+        NSRect(x: strip.minX + 10, y: strip.minY + 9.5, width: 18, height: 2).fill()
+        PrefsTheme.secondaryText.setFill()
+        NSRect(x: strip.minX + 10, y: strip.minY + 20, width: 16, height: 2).fill()
+        PrefsTheme.windowBackground.setFill()
+        NSBezierPath(roundedRect: NSRect(x: strip.minX + 42, y: strip.minY + 5, width: strip.width - 49, height: strip.height - 10), xRadius: 3, yRadius: 3).fill()
+        (pt.accentSoft).setFill()
+        NSBezierPath(roundedRect: NSRect(x: strip.minX + 48, y: strip.minY + 10, width: 20, height: 8), xRadius: 3, yRadius: 3).fill()
+        PrefsTheme.controlBorder.setStroke()
+        let border = NSBezierPath(roundedRect: strip.insetBy(dx: 0.5, dy: 0.5), xRadius: min(pt.cardCornerRadius * 0.5, 7), yRadius: min(pt.cardCornerRadius * 0.5, 7))
+        border.lineWidth = 1
+        border.stroke()
+    }
+
+    private func drawToolbarPreview(in strip: NSRect) {
+        let t = UITheme.tokens(for: theme)
+        UITheme.panelFill.setFill()
+        NSBezierPath(roundedRect: strip, xRadius: min(t.panelCornerRadius * 0.5, 7), yRadius: min(t.panelCornerRadius * 0.5, 7)).fill()
+        if t.groupsToolsInPods {
+            UITheme.podFill.setFill()
+            NSBezierPath(roundedRect: NSRect(x: strip.minX + 4, y: strip.minY + 3, width: 78, height: strip.height - 6), xRadius: 6, yRadius: 6).fill()
+        }
+        for index in 0..<3 {
+            let bRect = NSRect(x: strip.minX + 8 + CGFloat(index) * 24, y: strip.minY + 6, width: 16, height: 16)
+            (index == 0 ? t.selectedFill : NSColor.white.withAlphaComponent(0.10)).setFill()
+            NSBezierPath(roundedRect: bRect, xRadius: min(t.iconButtonCornerRadius * 0.4, 6), yRadius: min(t.iconButtonCornerRadius * 0.4, 6)).fill()
+        }
+        let accentRect = NSRect(x: strip.maxX - 38, y: strip.minY + 5, width: 32, height: 18)
+        t.accentFill.setFill()
+        let accentPath = NSBezierPath(roundedRect: accentRect, xRadius: min(t.labeledButtonCornerRadius * 0.5, 9), yRadius: min(t.labeledButtonCornerRadius * 0.5, 9))
+        accentPath.fill()
+        if t.accentOutlineWidth > 0, let outline = t.accentOutlineColor {
+            outline.setStroke()
+            accentPath.lineWidth = 1
+            accentPath.stroke()
+        }
     }
 
     override func mouseUp(with event: NSEvent) { onSelect?(theme) }
@@ -330,15 +586,14 @@ private final class ThemePickerView: NSView {
 
     override var isFlipped: Bool { true }
 
-    init(selected: InterfaceTheme, onSelect: @escaping (InterfaceTheme) -> Void) {
+    init(selected: InterfaceTheme, kind: ThemePreviewKind, tokens: PrefsTokens, onSelect: @escaping (InterfaceTheme) -> Void) {
         self.selectedTheme = selected
-        let themes: [InterfaceTheme] = [.viewfinder, .crosshair, .stack]
-        cards = themes.map { ThemeOptionCardView(theme: $0) }
-        super.init(frame: NSRect(x: 0, y: 0, width: 576, height: 104))
+        cards = InterfaceTheme.allCases.map { ThemeOptionCardView(theme: $0, kind: kind, tokens: tokens) }
+        super.init(frame: NSRect(x: 0, y: 0, width: 380, height: 96))
         translatesAutoresizingMaskIntoConstraints = false
-        let cardWidth: CGFloat = (576 - 24) / 3
-        for (index, card) in cards.enumerated() {
-            card.frame = NSRect(x: CGFloat(index) * (cardWidth + 12), y: 0, width: cardWidth, height: 104)
+        toolTip = "点击卡片切换\(kind.groupTitle)样式，立即生效"
+        for card in cards {
+            card.translatesAutoresizingMaskIntoConstraints = true
             card.isSelected = card.theme == selected
             card.onSelect = onSelect
             addSubview(card)
@@ -347,7 +602,16 @@ private final class ThemePickerView: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    override var intrinsicContentSize: NSSize { NSSize(width: 576, height: 104) }
+    override func layout() {
+        super.layout()
+        let spacing: CGFloat = 12
+        let cardWidth = max(80, (bounds.width - spacing * 2) / 3)
+        for (index, card) in cards.enumerated() {
+            card.frame = NSRect(x: CGFloat(index) * (cardWidth + spacing), y: 0, width: cardWidth, height: bounds.height)
+        }
+    }
+
+    override var intrinsicContentSize: NSSize { NSSize(width: 380, height: 96) }
 
     func setSelected(_ theme: InterfaceTheme) {
         selectedTheme = theme
@@ -541,6 +805,21 @@ private enum HotkeyKind {
     case fullRecord
 }
 
+private final class PreferencesPaneViewController: NSViewController {
+    private let rootView: NSView
+
+    init(rootView: NSView) {
+        self.rootView = rootView
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func loadView() {
+        view = rootView
+    }
+}
+
 /// 设置窗口的五个分页
 enum PreferencesPage: Int, CaseIterable {
     case hotkeys
@@ -586,6 +865,8 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
     private let onHotkeysChanged: () -> [String]
 
     private(set) var window: PreferencesWindow?
+    /// internal：测试需要断言侧栏走 NSSplitViewItem(sidebarWithViewController:)
+    private(set) var splitViewController: NSSplitViewController?
     /// internal：回归测试需要模拟录制完成
     private(set) var captureRecorder: ShortcutRecorderButton?
     private var pinRecorder: ShortcutRecorderButton?
@@ -593,7 +874,6 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
     /// internal：回归测试需要模拟录制完成
     private(set) var recordRecorder: ShortcutRecorderButton?
     private(set) var fullRecordRecorder: ShortcutRecorderButton?
-    /// 快捷键冲突与注册失败提示：快捷键页与录屏页各有一份
     private var hotkeyWarningLabels: [NSTextField] = []
     private var resolutionPopup: NSPopUpButton?
     private var recordDelayPopup: NSPopUpButton?
@@ -603,6 +883,7 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
     private var magnifierSwitch: NSSwitch?
     private var autoSaveSwitch: NSSwitch?
     private var launchSwitch: NSSwitch?
+    private var glassSwitch: NSSwitch?
     private var folderLabel: NSTextField?
     private var historyPopup: NSPopUpButton?
     private var historyDiskPopup: NSPopUpButton?
@@ -611,7 +892,10 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
     private var delayPopup: NSPopUpButton?
     private var mosaicModePopup: NSPopUpButton?
     private var mosaicWidthPopup: NSPopUpButton?
-    private var themePicker: ThemePickerView?
+    private var menuBarThemePicker: ThemePickerView?
+    private var settingsThemePicker: ThemePickerView?
+    private var toolbarThemePicker: ThemePickerView?
+    private var prefsTokens: PrefsTokens { PrefsTheme.tokens(for: settings.settingsTheme) }
     private var usageGlobalGrid: UsageGridView?
     private var permissionLabel: NSTextField?
     private var permissionButton: NSButton?
@@ -697,18 +981,27 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         window.standardWindowButton(.zoomButton)?.isEnabled = false
         window.center()
 
-        let root = PreferencesRootView()
-        root.wantsLayer = true
-        root.fillColor = PrefsTheme.windowBackground
-        window.contentView = root
+        let splitViewController = NSSplitViewController()
+        self.splitViewController = splitViewController
+        self.window = window
+        window.contentViewController = splitViewController
+        window.setContentSize(NSSize(width: 880, height: 620))
+        installPanes(selectedPage: PreferencesPage(rawValue: settings.preferencesPage) ?? .hotkeys, animated: false)
+    }
 
-        let sidebar = makeSidebar()
-        root.addSubview(sidebar)
+    /// 用当前 `settings.settingsTheme` 重建侧栏与详情面板；切设置皮肤时保留同一个窗口实例、当前页与滚动位置。
+    private func installPanes(selectedPage: PreferencesPage, animated: Bool) {
+        guard let splitViewController else { return }
+        let scrollOffsets = pageScrollViews.mapValues { $0.contentView.bounds.origin }
+        for item in splitViewController.splitViewItems {
+            splitViewController.removeSplitViewItem(item)
+        }
+        pageScrollViews.removeAll()
+        navItems.removeAll()
+        hotkeyWarningLabels.removeAll()
 
-        let content = NSView()
-        content.translatesAutoresizingMaskIntoConstraints = false
-        content.wantsLayer = true
-        root.addSubview(content)
+        let content = PreferencesRootView()
+        content.fillColor = PrefsTheme.windowBackground
 
         let footerBar = FillView(fill: PrefsTheme.windowBackground)
         content.addSubview(footerBar)
@@ -742,16 +1035,6 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         }
 
         NSLayoutConstraint.activate([
-            sidebar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            sidebar.topAnchor.constraint(equalTo: root.topAnchor),
-            sidebar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            sidebar.widthAnchor.constraint(equalToConstant: Self.sidebarWidth),
-
-            content.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor),
-            content.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            content.topAnchor.constraint(equalTo: root.topAnchor),
-            content.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-
             footerBar.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             footerBar.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             footerBar.bottomAnchor.constraint(equalTo: content.bottomAnchor),
@@ -771,14 +1054,31 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
             done.heightAnchor.constraint(equalToConstant: 32),
         ])
 
-        self.window = window
-        selectPage(PreferencesPage(rawValue: settings.preferencesPage) ?? .hotkeys, animated: false)
+        let sideItem = NSSplitViewItem(
+            sidebarWithViewController: PreferencesPaneViewController(rootView: makeSidebar())
+        )
+        sideItem.minimumThickness = Self.sidebarWidth
+        sideItem.maximumThickness = Self.sidebarWidth
+        sideItem.canCollapse = false
+        splitViewController.addSplitViewItem(sideItem)
+        splitViewController.addSplitViewItem(
+            NSSplitViewItem(viewController: PreferencesPaneViewController(rootView: content))
+        )
+        syncState()
+        selectPage(selectedPage, animated: animated)
+        if let origin = scrollOffsets[selectedPage], let scrollView = pageScrollViews[selectedPage] {
+            scrollView.contentView.scroll(to: origin)
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+        }
     }
 
     // MARK: - 侧边栏
 
+    /// 侧栏容器保持透明：NSSplitViewItem(sidebarWithViewController:) 在 macOS 26 上自带玻璃材质，
+    /// 不能铺 FillView 或 NSVisualEffectView 把材质盖住。
     private func makeSidebar() -> NSView {
-        let sidebar = FillView(fill: PrefsTheme.sidebarBackground)
+        let sidebar = NSView()
+        sidebar.translatesAutoresizingMaskIntoConstraints = false
 
         let brand = NSStackView()
         brand.orientation = .vertical
@@ -803,7 +1103,7 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         navStack.spacing = 4
         navStack.translatesAutoresizingMaskIntoConstraints = false
         for page in PreferencesPage.allCases {
-            let item = SettingsNavItem(title: page.title, symbolName: page.symbolName)
+            let item = SettingsNavItem(title: page.title, symbolName: page.symbolName, tokens: prefsTokens)
             item.onClick = { [weak self] in self?.selectPage(page, animated: true) }
             navItems[page] = item
             navStack.addArrangedSubview(item)
@@ -935,7 +1235,7 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
     /// 分页切换：标题与卡片依次淡入上移（错峰步进取自 `UITheme.Motion`）
     private func playPageAnimation(_ scrollView: NSScrollView) {
         // 系统开了「减弱动态效果」：直接落终态，不做位移淡入
-        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        guard !UITheme.Motion.reduceMotion else { return }
         guard let document = scrollView.documentView else { return }
         let animatable = document.subviews.flatMap { $0.subviews }
         for (index, view) in animatable.enumerated() {
@@ -953,7 +1253,7 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
     /// 页内切换：整页一次淡入，不逐卡片错峰，避免连续切页时视觉噪声
     private func playPageFadeIn(_ scrollView: NSScrollView) {
         // 系统开了「减弱动态效果」：直接落终态，不做淡入
-        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        guard !UITheme.Motion.reduceMotion else { return }
         // 优先淡入滚动视图自身；它没有图层时退到文档视图（文档视图本来就是整页内容）
         let target: NSView
         if scrollView.layer != nil {
@@ -985,15 +1285,29 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
     // MARK: - 快捷键
 
     private func makeHotkeyRows() -> [NSView] {
-        let capture = ShortcutRecorderButton(shortcut: settings.captureShortcut)
-        let pin = ShortcutRecorderButton(shortcut: settings.pinShortcut)
-        let fullScreen = ShortcutRecorderButton(shortcut: settings.fullScreenShortcut)
+        let capture = ShortcutRecorderButton(shortcut: settings.captureShortcut, settingsTheme: settings.settingsTheme)
+        let pin = ShortcutRecorderButton(shortcut: settings.pinShortcut, settingsTheme: settings.settingsTheme)
+        let fullScreen = ShortcutRecorderButton(shortcut: settings.fullScreenShortcut, settingsTheme: settings.settingsTheme)
+        let record = ShortcutRecorderButton(shortcut: settings.recordShortcut, settingsTheme: settings.settingsTheme)
+        let fullRecord = ShortcutRecorderButton(shortcut: settings.fullRecordShortcut, settingsTheme: settings.settingsTheme)
         captureRecorder = capture
         pinRecorder = pin
         fullScreenRecorder = fullScreen
+        recordRecorder = record
+        fullRecordRecorder = fullRecord
         capture.onRecord = { [weak self] shortcut in self?.setShortcut(shortcut, kind: .capture) }
         pin.onRecord = { [weak self] shortcut in self?.setShortcut(shortcut, kind: .pin) }
         fullScreen.onRecord = { [weak self] shortcut in self?.setShortcut(shortcut, kind: .fullScreen) }
+        record.onRecord = { [weak self] shortcut in self?.setShortcut(shortcut, kind: .record) }
+        fullRecord.onRecord = { [weak self] shortcut in self?.setShortcut(shortcut, kind: .fullRecord) }
+
+        capture.setAccessibilityLabel("录制截图快捷键")
+        pin.setAccessibilityLabel("录制贴图剪贴板快捷键")
+        fullScreen.setAccessibilityLabel("录制全屏截图快捷键")
+        record.setAccessibilityLabel("录制框选录屏快捷键")
+        fullRecord.setAccessibilityLabel("录制全屏录屏快捷键")
+        record.toolTip = "进入框选选择录制范围，选好后按倒计时开录；录制或倒计时中按下会停止或取消"
+        fullRecord.toolTip = "录制鼠标所在的整块屏幕；录制或倒计时中按下会停止或取消"
 
         let warning = makeHotkeyWarningLabel()
 
@@ -1001,11 +1315,12 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         resetHotkeys.bezelStyle = .regularSquare
         resetHotkeys.tintProminence = .none
 
-        let card = SettingsCardView()
+        let card = SettingsCardView(tokens: prefsTokens)
         card.addRow(makeRow(title: "截图", control: capture))
         card.addRow(makeRow(title: "贴图剪贴板", control: pin))
         card.addRow(makeRow(title: "全屏截图到剪贴板", control: fullScreen))
-        // 冲突提示与「恢复默认」放在同一张卡片底部：都是快捷键这一组的操作
+        card.addRow(makeRow(title: "框选录屏", control: record))
+        card.addRow(makeRow(title: "全屏录屏", control: fullRecord))
         card.addRow(makeRow(title: "", control: resetHotkeys, isCompact: true))
         return [card, warning]
     }
@@ -1013,7 +1328,7 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
     private func makeHotkeyWarningLabel() -> NSTextField {
         let warning = NSTextField(labelWithString: "")
         warning.font = NSFont.systemFont(ofSize: 11, weight: .regular)
-        warning.textColor = PrefsTheme.accent
+        warning.textColor = prefsTokens.accentText
         warning.lineBreakMode = .byWordWrapping
         warning.maximumNumberOfLines = 2
         warning.preferredMaxLayoutWidth = Self.contentWidth - 32
@@ -1029,18 +1344,6 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
     // MARK: - 录屏
 
     private func makeRecordingRows() -> [NSView] {
-        let record = ShortcutRecorderButton(shortcut: settings.recordShortcut)
-        record.toolTip = "进入框选选择录制范围，选好后按倒计时开录；录制或倒计时中按下会停止或取消"
-        recordRecorder = record
-        record.onRecord = { [weak self] shortcut in self?.setShortcut(shortcut, kind: .record) }
-
-        let fullRecord = ShortcutRecorderButton(shortcut: settings.fullRecordShortcut)
-        fullRecord.toolTip = "录制鼠标所在的整块屏幕；录制或倒计时中按下会停止或取消"
-        fullRecordRecorder = fullRecord
-        fullRecord.onRecord = { [weak self] shortcut in self?.setShortcut(shortcut, kind: .fullRecord) }
-
-        let warning = makeHotkeyWarningLabel()
-
         let resolutionPopup = NSPopUpButton(frame: .zero, pullsDown: false)
         for resolution in RecordingResolution.allCases {
             resolutionPopup.addItem(withTitle: resolution.title)
@@ -1092,20 +1395,18 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         recordFolderStack.alignment = .centerY
         recordFolderStack.spacing = 10
 
-        let card = SettingsCardView()
-        card.addRow(makeRow(title: "框选录屏", control: record))
-        card.addRow(makeRow(title: "全屏录屏", control: fullRecord))
+        let card = SettingsCardView(tokens: prefsTokens)
         card.addRow(makeRow(title: "保存位置", control: recordFolderStack))
         card.addRow(makeRow(title: "分辨率", control: resolutionPopup))
         card.addRow(makeRow(title: "开始前倒计时", control: delayPopup))
         card.addRow(makeRow(title: "录制系统菜单栏", control: menuBarSwitch))
 
-        let hint = NSTextField(wrappingLabelWithString: "框选录屏支持拖框、点选窗口与手柄微调，Return 或双击确认，Esc 取消；确认后按上方倒计时开录。MP4 存到上方「保存位置」（默认 ~/Movies/MyPaste），与截图目录分开，不录音频。默认不录系统菜单栏（红点计时也不进成片）。")
+        let hint = NSTextField(wrappingLabelWithString: "框选录屏与全屏录屏的快捷键在「快捷键」页统一修改。框选支持拖框、点选窗口与手柄微调，Return 或双击确认，Esc 取消；确认后按上方倒计时开录。MP4 存到上方「保存位置」（默认 ~/Movies/MyPaste），与截图目录分开，不录音频。默认不录系统菜单栏（红点计时也不进成片）。")
         hint.font = NSFont.systemFont(ofSize: 11, weight: .regular)
         hint.textColor = PrefsTheme.secondaryText
         hint.preferredMaxLayoutWidth = Self.contentWidth - 32
         hint.translatesAutoresizingMaskIntoConstraints = false
-        return [card, warning, hint]
+        return [card, hint]
     }
 
     // MARK: - 截图
@@ -1227,17 +1528,17 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         self.mosaicWidthPopup = mosaicWidthPopup
 
         // 抓取行为与保存分两张卡片：一组是「截图时」，一组是「存到哪里」
-        let captureCard = SettingsCardView()
+        let captureCard = SettingsCardView(tokens: prefsTokens)
         captureCard.addRow(makeRow(title: "复制后播放声音", control: sound))
         captureCard.addRow(makeRow(title: "显示放大镜与像素取色", control: magnifier))
         captureCard.addRow(makeRow(title: "截图倒计时", control: delayPopup))
         captureCard.addRow(makeRow(title: "已有选区时单击选区外改为全屏", control: clickOutside))
 
-        let mosaicCard = SettingsCardView()
+        let mosaicCard = SettingsCardView(tokens: prefsTokens)
         mosaicCard.addRow(makeRow(title: "马赛克默认模式", control: mosaicModePopup))
         mosaicCard.addRow(makeRow(title: "马赛克笔刷粗细", control: mosaicWidthPopup))
 
-        let saveCard = SettingsCardView()
+        let saveCard = SettingsCardView(tokens: prefsTokens)
         saveCard.addRow(makeRow(title: "复制后自动保存到文件夹", control: autoSave))
         saveCard.addRow(makeRow(title: "默认保存格式", control: saveFormatPopup))
         saveCard.addRow(makeRow(title: "JPEG 质量", control: jpegQualityPopup))
@@ -1257,6 +1558,14 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         launch.setAccessibilityLabel("开机自动启动")
         launchSwitch = launch
 
+        let glass = NSSwitch()
+        glass.state = settings.glassEnabled ? .on : .off
+        glass.target = self
+        glass.action = #selector(glassSwitchChanged(_:))
+        glass.setAccessibilityLabel("浮层玻璃材质")
+        glass.toolTip = "开启后截图工具栏使用系统毛玻璃面板；开启系统「减少透明度」或「增加对比度」时自动使用不透明面板"
+        glassSwitch = glass
+
         let permissionLabel = NSTextField(labelWithString: "")
         permissionLabel.font = NSFont.systemFont(ofSize: 13, weight: .medium)
         permissionLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -1270,43 +1579,77 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         permissionStack.alignment = .centerY
         permissionStack.spacing = 12
 
-        let card = SettingsCardView()
+        let card = SettingsCardView(tokens: prefsTokens)
         card.addRow(makeRow(title: "开机自动启动", control: launch))
         card.addRow(makeRow(title: "屏幕录制权限", control: permissionStack))
+        card.addRow(makeRow(title: "浮层玻璃材质", control: glass))
 
-        let picker = ThemePickerView(selected: settings.interfaceTheme) { [weak self] theme in
-            self?.applyInterfaceThemeChoice(theme)
+        let themeCard = SettingsCardView(tokens: prefsTokens)
+        themeCard.addRow(makeCardTitleRow("样式主题（三组独立设置）"))
+        let menuRow = makeThemeAxisRow(title: "菜单栏与下拉菜单", caption: "图标与菜单面板样式", kind: .menuBar, selected: settings.menuBarTheme) { [weak self] theme in
+            guard let self else { return }
+            self.settings.menuBarTheme = theme
+            self.syncState()
         }
-        themePicker = picker
-        let themeHint = NSTextField(wrappingLabelWithString: "点击上方卡片即可切换主题；切换后立即更新菜单栏图标、下拉菜单、截图工具栏与应用图标。")
-        themeHint.font = NSFont.systemFont(ofSize: 11, weight: .regular)
-        themeHint.textColor = PrefsTheme.secondaryText
-        themeHint.preferredMaxLayoutWidth = Self.contentWidth - 32
-        themeHint.translatesAutoresizingMaskIntoConstraints = false
-        let pickerBody = NSView()
-        pickerBody.translatesAutoresizingMaskIntoConstraints = false
-        pickerBody.addSubview(picker)
-        pickerBody.addSubview(themeHint)
-        NSLayoutConstraint.activate([
-            picker.leadingAnchor.constraint(equalTo: pickerBody.leadingAnchor),
-            picker.trailingAnchor.constraint(equalTo: pickerBody.trailingAnchor),
-            picker.topAnchor.constraint(equalTo: pickerBody.topAnchor),
-            themeHint.leadingAnchor.constraint(equalTo: pickerBody.leadingAnchor),
-            themeHint.trailingAnchor.constraint(equalTo: pickerBody.trailingAnchor),
-            themeHint.topAnchor.constraint(equalTo: picker.bottomAnchor, constant: 10),
-            themeHint.bottomAnchor.constraint(equalTo: pickerBody.bottomAnchor),
-        ])
+        menuBarThemePicker = menuRow.picker
 
-        let themeCard = SettingsCardView()
-        themeCard.addRow(makeCardTitleRow("菜单栏与工具栏主题"))
-        themeCard.addRow(makePaddedRow(pickerBody))
+        let settingsRow = makeThemeAxisRow(title: "设置界面", caption: "当前窗口皮肤，即点即换", kind: .settings, selected: settings.settingsTheme) { [weak self] theme in
+            guard let self, theme != self.settings.settingsTheme else { return }
+            self.settings.settingsTheme = theme
+            self.installPanes(selectedPage: self.selectedPage, animated: false)
+        }
+        settingsThemePicker = settingsRow.picker
+
+        let toolbarRow = makeThemeAxisRow(title: "截图工具栏", caption: "标注工具条布局与配色", kind: .toolbar, selected: settings.toolbarTheme) { [weak self] theme in
+            guard let self else { return }
+            self.settings.toolbarTheme = theme
+            self.syncState()
+        }
+        toolbarThemePicker = toolbarRow.picker
+
+        themeCard.addRow(menuRow.view)
+        themeCard.addRow(settingsRow.view)
+        themeCard.addRow(toolbarRow.view)
         return [themeCard, card]
     }
 
-    private func applyInterfaceThemeChoice(_ theme: InterfaceTheme) {
-        settings.interfaceTheme = theme
-        themePicker?.setSelected(theme)
-        syncState()
+    private func makeThemeAxisRow(
+        title: String,
+        caption: String,
+        kind: ThemePreviewKind,
+        selected: InterfaceTheme,
+        onSelect: @escaping (InterfaceTheme) -> Void
+    ) -> (view: NSView, picker: ThemePickerView) {
+        let container = NSView()
+        container.translatesAutoresizingMaskIntoConstraints = false
+        container.heightAnchor.constraint(equalToConstant: 114).isActive = true
+
+        let titleLabel = NSTextField(labelWithString: title)
+        titleLabel.font = NSFont.systemFont(ofSize: 13, weight: .medium)
+        titleLabel.textColor = PrefsTheme.primaryText
+        let captionLabel = NSTextField(labelWithString: caption)
+        captionLabel.font = NSFont.systemFont(ofSize: 11, weight: .regular)
+        captionLabel.textColor = PrefsTheme.secondaryText
+        let labelStack = NSStackView(views: [titleLabel, captionLabel])
+        labelStack.orientation = .vertical
+        labelStack.alignment = .leading
+        labelStack.spacing = 3
+        labelStack.translatesAutoresizingMaskIntoConstraints = false
+
+        let picker = ThemePickerView(selected: selected, kind: kind, tokens: prefsTokens, onSelect: onSelect)
+        container.addSubview(labelStack)
+        container.addSubview(picker)
+        NSLayoutConstraint.activate([
+            labelStack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 16),
+            labelStack.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+            labelStack.widthAnchor.constraint(equalToConstant: 136),
+
+            picker.leadingAnchor.constraint(equalTo: labelStack.trailingAnchor, constant: 14),
+            picker.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -16),
+            picker.topAnchor.constraint(equalTo: container.topAnchor, constant: 9),
+            picker.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -9),
+        ])
+        return (container, picker)
     }
 
     // MARK: - 使用说明
@@ -1319,7 +1662,7 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         intro.translatesAutoresizingMaskIntoConstraints = false
         intro.preferredMaxLayoutWidth = width
         usageIntroLabel = intro
-        let introCard = SettingsCardView()
+        let introCard = SettingsCardView(tokens: prefsTokens)
         introCard.addRow(makePaddedRow(intro))
 
         // 01 全局快捷键：键帽实时读取当前设置
@@ -1332,7 +1675,7 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         ]
         let globalGrid = UsageGridView(items: globalItems, columns: 3, keycapWidth: 58, totalWidth: width)
         usageGlobalGrid = globalGrid
-        let globalCard = SettingsCardView()
+        let globalCard = SettingsCardView(tokens: prefsTokens)
         globalCard.addRow(makeCardTitleRow("01  全局快捷键"))
         globalCard.addRow(makePaddedRow(globalGrid))
 
@@ -1372,7 +1715,7 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
             ],
             width: width
         )
-        let editorCard = SettingsCardView()
+        let editorCard = SettingsCardView(tokens: prefsTokens)
         editorCard.addRow(makeCardTitleRow("02  截图编辑器"))
         editorCard.addRow(makePaddedRow(editorBody))
 
@@ -1393,14 +1736,14 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
             footnotes: ["方向键按住 Shift 移动 10px；「隐藏贴图」与「删除贴图」的区别见下方说明。"],
             width: width
         )
-        let pinCard = SettingsCardView()
+        let pinCard = SettingsCardView(tokens: prefsTokens)
         pinCard.addRow(makeCardTitleRow("03  贴图窗口"))
         pinCard.addRow(makePaddedRow(pinBody))
 
         // 04 使用说明与注意事项
-        let notesCard = SettingsCardView()
+        let notesCard = SettingsCardView(tokens: prefsTokens)
         notesCard.addRow(makeCardTitleRow("04  使用说明与注意事项"))
-        notesCard.addRow(makePaddedRow(Self.makeNotesList()))
+        notesCard.addRow(makePaddedRow(Self.makeNotesList(tokens: prefsTokens)))
         return [introCard, globalCard, editorCard, pinCard, notesCard]
     }
 
@@ -1451,7 +1794,7 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         """
     }
 
-    private static func makeNotesList() -> NSView {
+    private static func makeNotesList(tokens: PrefsTokens) -> NSView {
         let width = Self.contentWidth - 32
         let stack = NSStackView()
         stack.orientation = .vertical
@@ -1463,10 +1806,10 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         for note in usageNotes {
             let row = NSView()
             row.translatesAutoresizingMaskIntoConstraints = false
-            let tagView = FillView(fill: PrefsTheme.accentSoft, cornerRadius: 6)
+            let tagView = FillView(fill: tokens.accentSoft, cornerRadius: 6)
             let tagLabel = NSTextField(labelWithString: note.lead)
             tagLabel.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
-            tagLabel.textColor = PrefsTheme.accent
+            tagLabel.textColor = tokens.accentText
             tagLabel.alignment = .center
             tagLabel.translatesAutoresizingMaskIntoConstraints = false
             tagView.addSubview(tagLabel)
@@ -1581,7 +1924,9 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
             settings.fullRecordShortcut.displayString,
             settings.pinShortcut.displayString,
         ])
-        themePicker?.setSelected(settings.interfaceTheme)
+        menuBarThemePicker?.setSelected(settings.menuBarTheme)
+        settingsThemePicker?.setSelected(settings.settingsTheme)
+        toolbarThemePicker?.setSelected(settings.toolbarTheme)
         if let popup = mosaicModePopup {
             if let index = popup.itemArray.firstIndex(where: { ($0.representedObject as? String) == settings.mosaicMode.rawValue }) {
                 popup.selectItem(at: index)
@@ -1601,6 +1946,7 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         magnifierSwitch?.state = settings.showMagnifier ? .on : .off
         autoSaveSwitch?.state = settings.autoSave ? .on : .off
         recordMenuBarSwitch?.state = settings.recordIncludeMenuBar ? .on : .off
+        glassSwitch?.state = settings.glassEnabled ? .on : .off
         folderLabel?.stringValue = displayPath(settings.saveDirectory)
         refreshRecordFolderLabel()
         if let popup = historyPopup {
@@ -1659,7 +2005,7 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
     private func refreshPermissionState() {
         let granted = ScreenPermission.isGranted
         permissionLabel?.stringValue = granted ? "已开启" : "未开启"
-        permissionLabel?.textColor = granted ? .systemGreen : PrefsTheme.accent
+        permissionLabel?.textColor = granted ? .systemGreen : prefsTokens.accentText
         permissionButton?.title = granted ? "系统设置" : "去开启"
     }
 
@@ -1692,6 +2038,10 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
 
     @objc private func launchSwitchChanged(_ sender: NSSwitch) {
         applyLaunchAtLogin(sender.state == .on)
+    }
+
+    @objc private func glassSwitchChanged(_ sender: NSSwitch) {
+        settings.glassEnabled = sender.state == .on
     }
 
     private func setShortcut(_ shortcut: Shortcut, kind: HotkeyKind) {
