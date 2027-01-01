@@ -28,10 +28,8 @@ enum PrefsTheme {
     static let cardBackground = NSColor(srgbRed: 0.992, green: 0.994, blue: 0.998, alpha: 1)
     /// 发丝分隔线（行之间、页脚）
     static let separator = NSColor(srgbRed: 0.894, green: 0.906, blue: 0.925, alpha: 1)
-    /// 控件描边：比发丝线深一档。按钮 / 录制框 / 弹出框靠它才看得出边界。
+    /// 控件描边：比发丝线深一档。录制框靠它才看得出边界。
     static let controlBorder = NSColor(srgbRed: 0.835, green: 0.851, blue: 0.878, alpha: 1)
-    /// 滚动条滑块：中性灰（≈ tertiaryText 半透明），不用系统冷灰
-    static let scrollerKnob = NSColor(srgbRed: 0.478, green: 0.510, blue: 0.561, alpha: 0.7)
     /// 正文墨色：在页面底上对比度 ≈ 15:1
     static let primaryText = NSColor(srgbRed: 0.078, green: 0.086, blue: 0.102, alpha: 1)
     /// 次要文字：对比度 ≈ 6.3:1（AA）
@@ -40,8 +38,6 @@ enum PrefsTheme {
     static let tertiaryText = NSColor(srgbRed: 0.478, green: 0.510, blue: 0.561, alpha: 1)
     /// 唯一强调色：深青。只用于「当前选中 / 主操作」，不用于装饰
     static let accent = NSColor(srgbRed: 0.043, green: 0.431, blue: 0.412, alpha: 1)
-    static let accentPressed = NSColor(srgbRed: 0.035, green: 0.349, blue: 0.333, alpha: 1)
-    static let switchOff = NSColor(srgbRed: 0.788, green: 0.808, blue: 0.839, alpha: 1)
     /// 次按钮底色：比面板底深一档的冷灰，放在面板上才看得出是按钮
     static let secondaryFill = NSColor(srgbRed: 0.933, green: 0.941, blue: 0.957, alpha: 1)
     static let secondaryHoverFill = NSColor(srgbRed: 0.894, green: 0.906, blue: 0.925, alpha: 1)
@@ -50,188 +46,13 @@ enum PrefsTheme {
 
     static let cardCornerRadius: CGFloat = 10
     static let controlCornerRadius: CGFloat = 7
-    /// 控件统一高度：次按钮 / 录制框 / 弹出框同高，一行里并排才齐
+    /// 控件统一高度：录制框用它与卡片行里的标准控件对齐
     static let controlHeight: CGFloat = 26
 
     /// 标题字体：系统无衬线。工具类界面不需要第二套展示字体，
     /// 层级靠字重与颜色区分，不靠换字体。
     static func display(size: CGFloat, weight: NSFont.Weight = .semibold) -> NSFont {
         NSFont.systemFont(ofSize: size, weight: weight)
-    }
-}
-
-/// 主题滚动条：覆盖式（不占布局宽度、滚动时才浮现），滑块用主题暖灰而不是系统冷灰。
-/// 系统旧式滚动条是 17pt 宽的灰槽，会挤掉内容区宽度并在暖色窗口里显得突兀。
-///
-/// 覆盖式的可见性由这里自己管：AppKit 只在滚动期间调用 `draw(_:)`，
-/// 其余时刻（切页、窗口重绘）若照画就会留下一条不该有的滑块，所以按"最近一次滚动"算透明度。
-final class PrefsScroller: NSScroller {
-    /// 强制覆盖式：实测在 NSScroller 子类上给 `scrollerStyle` 赋值（init 内或外部）都不生效，
-    /// 只有覆写 getter 才会走覆盖式几何（6pt 细滑块、不占布局宽度）。
-    override var scrollerStyle: NSScroller.Style {
-        get { .overlay }
-        set { super.scrollerStyle = newValue }
-    }
-
-    private var lastActivity = Date.distantPast
-    private var fadeTimer: Timer?
-    private var boundsObserver: NSObjectProtocol?
-    private var trackingAreaRef: NSTrackingArea?
-    private static let holdDuration: TimeInterval = 1.0
-    private static let fadeDuration: TimeInterval = 0.3
-
-    deinit {
-        fadeTimer?.invalidate()
-        if let boundsObserver {
-            NotificationCenter.default.removeObserver(boundsObserver)
-        }
-    }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        if let observer = boundsObserver {
-            NotificationCenter.default.removeObserver(observer)
-            boundsObserver = nil
-        }
-        fadeTimer?.invalidate()
-        fadeTimer = nil
-        lastActivity = .distantPast
-        // 滚动（含拖动滑块）都会改裁剪视图的 bounds；布局阶段的 doubleValue 变动不算用户滚动
-        guard let clipView = (superview as? NSScrollView)?.contentView else { return }
-        boundsObserver = NotificationCenter.default.addObserver(
-            forName: NSView.boundsDidChangeNotification,
-            object: clipView,
-            queue: .main
-        ) { [weak self] _ in
-            self?.noteActivity()
-        }
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let trackingAreaRef { removeTrackingArea(trackingAreaRef) }
-        // 与系统一致：指针移到滚动条区域就浮现滑块，方便直接拖动
-        trackingAreaRef = HoverTracking.install(
-            on: self,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect]
-        )
-    }
-
-    override func mouseEntered(with event: NSEvent) { noteActivity() }
-
-    override func mouseDown(with event: NSEvent) {
-        noteActivity()
-        super.mouseDown(with: event)
-    }
-
-    private func noteActivity() {
-        lastActivity = Date()
-        needsDisplay = true
-        guard fadeTimer == nil else { return }
-        // 淡出期间持续重绘；用 common 模式，滚动追踪期间也能跑
-        let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
-            guard let self else { return }
-            self.needsDisplay = true
-            if self.knobAlpha <= 0 {
-                self.fadeTimer?.invalidate()
-                self.fadeTimer = nil
-            }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        fadeTimer = timer
-    }
-
-    private var knobAlpha: CGFloat {
-        let elapsed = Date().timeIntervalSince(lastActivity)
-        if elapsed <= Self.holdDuration { return 1 }
-        return max(0, 1 - CGFloat((elapsed - Self.holdDuration) / Self.fadeDuration))
-    }
-
-    /// 整块自绘：覆盖式滚动条不走 `drawKnob()`（实测 AppKit 在 `draw(_:)` 里自己画滑块），
-    /// 所以这里不调 super——系统灰槽与系统滑块都不出现，只剩主题滑块。
-    override func draw(_ dirtyRect: NSRect) {
-        // 内容不足一屏时没有可滚动的范围，不画任何东西
-        guard isEnabled, knobProportion > 0, knobProportion < 1 else { return }
-        let alpha = knobAlpha
-        guard alpha > 0 else { return }
-        drawKnob(alpha: alpha)
-    }
-
-    override func drawKnob() {
-        drawKnob(alpha: 1)
-    }
-
-    private func drawKnob(alpha: CGFloat) {
-        let knob = rect(for: .knob)
-        guard knob.width > 0, knob.height > 0 else { return }
-        // 覆盖式滑块本身已是 6pt 细条；万一样式回落到旧式（11pt），也只画同样宽的细条
-        let width = min(knob.width, 6)
-        let bar = NSRect(
-            x: knob.midX - width / 2,
-            y: knob.minY,
-            width: width,
-            height: knob.height
-        )
-        let path = NSBezierPath(
-            roundedRect: bar,
-            xRadius: bar.width / 2,
-            yRadius: bar.width / 2
-        )
-        PrefsTheme.scrollerKnob.withAlphaComponent(PrefsTheme.scrollerKnob.alphaComponent * alpha).setFill()
-        path.fill()
-    }
-
-    /// 不画轨道：暖米白底上留一条灰槽会显脏
-    override func drawKnobSlot(in slotRect: NSRect, highlight flag: Bool) {}
-}
-
-/// 强制覆盖式滚动条的滚动视图：滚动视图自己的 `scrollerStyle` 也得覆写，
-/// 否则它仍按旧式给滚动条留 17pt 布局宽度（文档比可视区宽，触控板能横向拖动内容）。
-final class PrefsScrollView: NSScrollView {
-    override var scrollerStyle: NSScroller.Style {
-        get { .overlay }
-        set { super.scrollerStyle = newValue }
-    }
-}
-
-/// 主题弹出框：与次按钮同一套底色 / 描边 / 高度，
-/// 系统弹出框的冷灰渐变边框混进暖色卡片会像另一个应用。
-final class PrefsPopUpButton: NSPopUpButton {
-    init() {
-        super.init(frame: .zero, pullsDown: false)
-        isBordered = false
-        bezelStyle = .regularSquare
-        wantsLayer = true
-        layer?.cornerRadius = PrefsTheme.controlCornerRadius
-        layer?.backgroundColor = PrefsTheme.secondaryFill.cgColor
-        layer?.borderWidth = 1
-        layer?.borderColor = PrefsTheme.controlBorder.cgColor
-        controlSize = .regular
-        font = NSFont.systemFont(ofSize: 13, weight: .regular)
-        translatesAutoresizingMaskIntoConstraints = false
-        heightAnchor.constraint(equalToConstant: PrefsTheme.controlHeight).isActive = true
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    /// 选中项变化后重刷标题颜色：系统标题默认是 labelColor，与主题正文色不一致
-    func refreshTitle() {
-        attributedTitle = NSAttributedString(
-            string: title,
-            attributes: [
-                .font: NSFont.systemFont(ofSize: 13, weight: .regular),
-                .foregroundColor: isEnabled ? PrefsTheme.primaryText : PrefsTheme.tertiaryText,
-            ]
-        )
-    }
-
-    override func selectItem(at index: Int) {
-        super.selectItem(at: index)
-        refreshTitle()
-    }
-
-    override var isEnabled: Bool {
-        didSet { refreshTitle() }
     }
 }
 
@@ -371,164 +192,6 @@ private final class SettingsNavItem: NSView {
         CATransaction.commit()
         label.textColor = isSelected ? PrefsTheme.accent : PrefsTheme.primaryText
         iconView.contentTintColor = isSelected ? PrefsTheme.accent : PrefsTheme.secondaryText
-    }
-}
-
-/// 自绘开关：轨道与滑块都是图层，切换时带过渡动画（系统 NSSwitch 无法改成主题强调色）。
-private final class SettingsSwitch: NSView {
-    private static let knobInset: CGFloat = 2
-    private static let knobSize: CGFloat = 18
-
-    private let track = CALayer()
-    private let knob = CALayer()
-
-    var isOn: Bool {
-        didSet { updateLayers(animated: true) }
-    }
-    var onToggle: ((Bool) -> Void)?
-
-    override var intrinsicContentSize: NSSize { NSSize(width: 38, height: 22) }
-
-    init(isOn: Bool) {
-        self.isOn = isOn
-        super.init(frame: NSRect(x: 0, y: 0, width: 38, height: 22))
-        wantsLayer = true
-        translatesAutoresizingMaskIntoConstraints = false
-        track.cornerRadius = 11
-        knob.cornerRadius = Self.knobSize / 2
-        knob.backgroundColor = NSColor.white.cgColor
-        knob.shadowColor = NSColor.black.cgColor
-        knob.shadowOpacity = 0.18
-        knob.shadowRadius = 2
-        knob.shadowOffset = CGSize(width: 0, height: -1)
-        layer?.addSublayer(track)
-        layer?.addSublayer(knob)
-        setAccessibilityLabel("开关")
-        updateLayers(animated: false)
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override func layout() {
-        super.layout()
-        updateLayers(animated: false)
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        isOn.toggle()
-        onToggle?(isOn)
-    }
-
-    override func resetCursorRects() {
-        addCursorRect(bounds, cursor: .pointingHand)
-    }
-
-    private func updateLayers(animated: Bool) {
-        let width = bounds.width > 1 ? bounds.width : 38
-        let height = bounds.height > 1 ? bounds.height : 22
-        let knobX = isOn ? width - Self.knobSize - Self.knobInset : Self.knobInset
-        CATransaction.begin()
-        CATransaction.setAnimationDuration(animated ? UITheme.Motion.micro : 0)
-        CATransaction.setAnimationTimingFunction(UITheme.Motion.easeOut)
-        track.frame = CGRect(x: 0, y: 0, width: width, height: height)
-        track.backgroundColor = (isOn ? PrefsTheme.accent : PrefsTheme.switchOff).cgColor
-        knob.frame = CGRect(
-            x: knobX,
-            y: (height - Self.knobSize) / 2,
-            width: Self.knobSize,
-            height: Self.knobSize
-        )
-        CATransaction.commit()
-    }
-}
-
-/// 主题按钮：主按钮是陶土橙实心，次按钮是暖白底 + 描边，悬停都有过渡。
-private final class SettingsButton: NSButton {
-    enum Style {
-        case primary
-        case secondary
-    }
-
-    private let style: Style
-    private var isHovering = false {
-        didSet { updateAppearance(animated: true) }
-    }
-    private var trackingAreaRef: NSTrackingArea?
-
-    init(title: String, style: Style, target: AnyObject?, action: Selector) {
-        self.style = style
-        super.init(frame: .zero)
-        self.title = title
-        isBordered = false
-        bezelStyle = .regularSquare
-        refusesFirstResponder = true
-        wantsLayer = true
-        layer?.cornerRadius = PrefsTheme.controlCornerRadius
-        font = NSFont.systemFont(ofSize: 13, weight: .medium)
-        self.target = target
-        self.action = action
-        translatesAutoresizingMaskIntoConstraints = false
-        updateAppearance(animated: false)
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let trackingAreaRef { removeTrackingArea(trackingAreaRef) }
-        trackingAreaRef = HoverTracking.install(on: self)
-    }
-
-    override func mouseEntered(with event: NSEvent) { isHovering = true }
-    override func mouseExited(with event: NSEvent) { isHovering = false }
-
-    /// 无边框按钮的固有尺寸只有文字本身：不给内边距，文字会贴到圆角描边上
-    override var intrinsicContentSize: NSSize {
-        let base = super.intrinsicContentSize
-        return NSSize(
-            width: base.width + 28,
-            height: max(PrefsTheme.controlHeight, base.height + 10)
-        )
-    }
-
-    /// 改标题后要重刷主题色：标题颜色是通过 `attributedTitle` 画的，只改 `title` 不会带上颜色
-    func setTitleText(_ text: String) {
-        title = text
-        updateAppearance(animated: false)
-    }
-
-    private func updateAppearance(animated: Bool) {
-        let background: NSColor
-        let textColor: NSColor
-        switch style {
-        case .primary:
-            background = isHovering ? PrefsTheme.accentPressed : PrefsTheme.accent
-            textColor = .white
-        case .secondary:
-            background = isHovering ? PrefsTheme.secondaryHoverFill : PrefsTheme.secondaryFill
-            textColor = PrefsTheme.primaryText
-        }
-        let borderWidth: CGFloat = style == .secondary ? 1 : 0
-        if layer?.borderWidth != borderWidth {
-            // borderWidth 不可 GPU 合成，悬停只该过渡底色
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            layer?.borderWidth = borderWidth
-            layer?.borderColor = PrefsTheme.controlBorder.cgColor
-            CATransaction.commit()
-        }
-        CATransaction.begin()
-        CATransaction.setAnimationDuration(animated ? UITheme.Motion.micro : 0)
-        CATransaction.setAnimationTimingFunction(UITheme.Motion.easeOut)
-        layer?.backgroundColor = background.cgColor
-        CATransaction.commit()
-        attributedTitle = NSAttributedString(
-            string: title,
-            attributes: [
-                .font: NSFont.systemFont(ofSize: 13, weight: .medium),
-                .foregroundColor: textColor,
-            ]
-        )
     }
 }
 
@@ -889,12 +552,12 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
     private var hotkeyWarningLabels: [NSTextField] = []
     private var resolutionPopup: NSPopUpButton?
     private var recordDelayPopup: NSPopUpButton?
-    private var recordMenuBarSwitch: SettingsSwitch?
+    private var recordMenuBarSwitch: NSSwitch?
     private var recordFolderLabel: NSTextField?
-    private var soundSwitch: SettingsSwitch?
-    private var magnifierSwitch: SettingsSwitch?
-    private var autoSaveSwitch: SettingsSwitch?
-    private var launchSwitch: SettingsSwitch?
+    private var soundSwitch: NSSwitch?
+    private var magnifierSwitch: NSSwitch?
+    private var autoSaveSwitch: NSSwitch?
+    private var launchSwitch: NSSwitch?
     private var folderLabel: NSTextField?
     private var historyPopup: NSPopUpButton?
     private var historyDiskPopup: NSPopUpButton?
@@ -906,7 +569,7 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
     private var themePicker: ThemePickerView?
     private var usageGlobalGrid: UsageGridView?
     private var permissionLabel: NSTextField?
-    private var permissionButton: SettingsButton?
+    private var permissionButton: NSButton?
     // 使用说明的说明行：快捷键被改动后要同步刷新
     private var usageIntroLabel: NSTextField?
     private var appActiveObserver: NSObjectProtocol?
@@ -1017,8 +680,11 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         footer.translatesAutoresizingMaskIntoConstraints = false
         footerBar.addSubview(footer)
 
-        let done = SettingsButton(title: "完成", style: .primary, target: self, action: #selector(closeWindow))
+        let done = NSButton(title: "完成", target: self, action: #selector(closeWindow))
+        done.bezelStyle = .rounded
+        done.tintProminence = .primary
         done.keyEquivalent = "\r"
+        done.translatesAutoresizingMaskIntoConstraints = false
         footerBar.addSubview(done)
 
         for page in PreferencesPage.allCases {
@@ -1128,10 +794,11 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
     // MARK: - 分页
 
     private func makePageScrollView(for page: PreferencesPage) -> NSScrollView {
-        let scrollView = PrefsScrollView()
+        let scrollView = NSScrollView()
         scrollView.hasVerticalScroller = true
         scrollView.drawsBackground = false
-        scrollView.verticalScroller = PrefsScroller()
+        // 覆盖式：不占布局宽度，文档宽度始终等于可视区宽度
+        scrollView.scrollerStyle = .overlay
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         // 文档视图必须翻转：内容自上而下排布，翻转后滚动条初始位置才是顶部
         let document = PreferencesRootView()
@@ -1289,12 +956,9 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
 
         let warning = makeHotkeyWarningLabel()
 
-        let resetHotkeys = SettingsButton(
-            title: "恢复默认快捷键",
-            style: .secondary,
-            target: self,
-            action: #selector(resetHotkeys)
-        )
+        let resetHotkeys = NSButton(title: "恢复默认快捷键", target: self, action: #selector(resetHotkeys))
+        resetHotkeys.bezelStyle = .regularSquare
+        resetHotkeys.tintProminence = .none
 
         let card = SettingsCardView()
         card.addRow(makeRow(title: "截图", control: capture))
@@ -1336,29 +1000,32 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
 
         let warning = makeHotkeyWarningLabel()
 
-        let resolutionPopup = PrefsPopUpButton()
+        let resolutionPopup = NSPopUpButton(frame: .zero, pullsDown: false)
         for resolution in RecordingResolution.allCases {
             resolutionPopup.addItem(withTitle: resolution.title)
             resolutionPopup.lastItem?.representedObject = resolution.rawValue
         }
         resolutionPopup.target = self
         resolutionPopup.action = #selector(recordingResolutionChanged(_:))
+        resolutionPopup.setAccessibilityLabel("分辨率")
         resolutionPopup.toolTip = "按屏幕宽高比缩小，不会放大超过屏幕原始像素"
         self.resolutionPopup = resolutionPopup
 
-        let delayPopup = PrefsPopUpButton()
+        let delayPopup = NSPopUpButton(frame: .zero, pullsDown: false)
         for seconds in AppSettings.recordDelays {
             delayPopup.addItem(withTitle: seconds == 0 ? "立即" : "\(seconds) 秒")
             delayPopup.lastItem?.tag = seconds
         }
         delayPopup.target = self
         delayPopup.action = #selector(recordDelayChanged(_:))
+        delayPopup.setAccessibilityLabel("开始前倒计时")
         delayPopup.toolTip = "倒计时期间按 Esc 或点击倒计时取消；再按一次录屏快捷键也会取消"
         self.recordDelayPopup = delayPopup
 
-        let menuBarSwitch = makeSwitch(state: settings.recordIncludeMenuBar) { [weak self] isOn in
-            self?.settings.recordIncludeMenuBar = isOn
-        }
+        let menuBarSwitch = NSSwitch()
+        menuBarSwitch.state = settings.recordIncludeMenuBar ? .on : .off
+        menuBarSwitch.target = self
+        menuBarSwitch.action = #selector(recordMenuBarSwitchChanged(_:))
         menuBarSwitch.setAccessibilityLabel("录制系统菜单栏")
         menuBarSwitch.toolTip = "开启后菜单栏进入录制画面，菜单栏上的红点计时也会出现在成片里"
         self.recordMenuBarSwitch = menuBarSwitch
@@ -1373,18 +1040,12 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         recordFolder.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         recordFolderLabel = recordFolder
 
-        let resetRecordFolder = SettingsButton(
-            title: "恢复默认",
-            style: .secondary,
-            target: self,
-            action: #selector(resetRecordFolder)
-        )
-        let chooseRecordFolder = SettingsButton(
-            title: "选择…",
-            style: .secondary,
-            target: self,
-            action: #selector(chooseRecordFolder)
-        )
+        let resetRecordFolder = NSButton(title: "恢复默认", target: self, action: #selector(resetRecordFolder))
+        resetRecordFolder.bezelStyle = .regularSquare
+        resetRecordFolder.tintProminence = .none
+        let chooseRecordFolder = NSButton(title: "选择…", target: self, action: #selector(chooseRecordFolder))
+        chooseRecordFolder.bezelStyle = .regularSquare
+        chooseRecordFolder.tintProminence = .none
         let recordFolderStack = NSStackView(views: [recordFolder, resetRecordFolder, chooseRecordFolder])
         recordFolderStack.orientation = .horizontal
         recordFolderStack.alignment = .centerY
@@ -1409,18 +1070,26 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
     // MARK: - 截图
 
     private func makeCaptureRows() -> [NSView] {
-        let sound = makeSwitch(state: settings.playSound) { [weak self] isOn in
-            self?.settings.playSound = isOn
-        }
-        let magnifier = makeSwitch(state: settings.showMagnifier) { [weak self] isOn in
-            self?.settings.showMagnifier = isOn
-        }
-        let autoSave = makeSwitch(state: settings.autoSave) { [weak self] isOn in
-            self?.settings.autoSave = isOn
-        }
-        let clickOutside = makeSwitch(state: settings.clickOutsideSelectionSelectsFullScreen) { [weak self] isOn in
-            self?.settings.clickOutsideSelectionSelectsFullScreen = isOn
-        }
+        let sound = NSSwitch()
+        sound.state = settings.playSound ? .on : .off
+        sound.target = self
+        sound.action = #selector(soundSwitchChanged(_:))
+        sound.setAccessibilityLabel("复制后播放声音")
+        let magnifier = NSSwitch()
+        magnifier.state = settings.showMagnifier ? .on : .off
+        magnifier.target = self
+        magnifier.action = #selector(magnifierSwitchChanged(_:))
+        magnifier.setAccessibilityLabel("显示放大镜与像素取色")
+        let autoSave = NSSwitch()
+        autoSave.state = settings.autoSave ? .on : .off
+        autoSave.target = self
+        autoSave.action = #selector(autoSaveSwitchChanged(_:))
+        autoSave.setAccessibilityLabel("复制后自动保存到文件夹")
+        let clickOutside = NSSwitch()
+        clickOutside.state = settings.clickOutsideSelectionSelectsFullScreen ? .on : .off
+        clickOutside.target = self
+        clickOutside.action = #selector(clickOutsideSwitchChanged(_:))
+        clickOutside.setAccessibilityLabel("已有选区时单击选区外改为全屏")
         soundSwitch = sound
         magnifierSwitch = magnifier
         autoSaveSwitch = autoSave
@@ -1434,75 +1103,78 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         folder.setContentHuggingPriority(.defaultLow, for: .horizontal)
         folder.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         folderLabel = folder
-        let chooseFolder = SettingsButton(
-            title: "选择…",
-            style: .secondary,
-            target: self,
-            action: #selector(chooseFolder)
-        )
+        let chooseFolder = NSButton(title: "选择…", target: self, action: #selector(chooseFolder))
+        chooseFolder.bezelStyle = .regularSquare
+        chooseFolder.tintProminence = .none
         let folderStack = NSStackView(views: [folder, chooseFolder])
         folderStack.orientation = .horizontal
         folderStack.alignment = .centerY
         folderStack.spacing = 10
 
-        let historyPopup = PrefsPopUpButton()
+        let historyPopup = NSPopUpButton(frame: .zero, pullsDown: false)
         for limit in [20, 50, 100, 200] {
             historyPopup.addItem(withTitle: "\(limit) 张")
             historyPopup.lastItem?.tag = limit
         }
         historyPopup.target = self
         historyPopup.action = #selector(historyLimitChanged(_:))
+        historyPopup.setAccessibilityLabel("保留历史记录")
         self.historyPopup = historyPopup
 
-        let historyDiskPopup = PrefsPopUpButton()
+        let historyDiskPopup = NSPopUpButton(frame: .zero, pullsDown: false)
         for limit in [200, 500, 1024, 2048] {
             historyDiskPopup.addItem(withTitle: "\(limit) MB")
             historyDiskPopup.lastItem?.tag = limit
         }
         historyDiskPopup.target = self
         historyDiskPopup.action = #selector(historyDiskLimitChanged(_:))
+        historyDiskPopup.setAccessibilityLabel("历史磁盘上限")
         self.historyDiskPopup = historyDiskPopup
 
-        let saveFormatPopup = PrefsPopUpButton()
+        let saveFormatPopup = NSPopUpButton(frame: .zero, pullsDown: false)
         for format in SaveFormat.allCases {
             saveFormatPopup.addItem(withTitle: format.displayName)
             saveFormatPopup.lastItem?.representedObject = format.rawValue
         }
         saveFormatPopup.target = self
         saveFormatPopup.action = #selector(saveFormatChanged(_:))
+        saveFormatPopup.setAccessibilityLabel("默认保存格式")
         self.saveFormatPopup = saveFormatPopup
 
         // 档位含默认 0.92，避免 syncState 找不到对应项
-        let jpegQualityPopup = PrefsPopUpButton()
+        let jpegQualityPopup = NSPopUpButton(frame: .zero, pullsDown: false)
         for quality in [100, 92, 85, 75, 60] {
             jpegQualityPopup.addItem(withTitle: quality == 92 ? "92%（默认）" : "\(quality)%")
             jpegQualityPopup.lastItem?.tag = quality
         }
         jpegQualityPopup.target = self
         jpegQualityPopup.action = #selector(jpegQualityChanged(_:))
+        jpegQualityPopup.setAccessibilityLabel("JPEG 质量")
         self.jpegQualityPopup = jpegQualityPopup
 
-        let delayPopup = PrefsPopUpButton()
+        let delayPopup = NSPopUpButton(frame: .zero, pullsDown: false)
         for (title, seconds) in [("立即", 0), ("3 秒", 3), ("5 秒", 5)] {
             delayPopup.addItem(withTitle: title)
             delayPopup.lastItem?.tag = seconds
         }
         delayPopup.target = self
         delayPopup.action = #selector(captureDelayChanged(_:))
+        delayPopup.setAccessibilityLabel("截图倒计时")
         delayPopup.toolTip = "倒计时期间可先打开菜单或提示，按 Esc 取消"
         self.delayPopup = delayPopup
 
-        let mosaicModePopup = PrefsPopUpButton()
+        let mosaicModePopup = NSPopUpButton(frame: .zero, pullsDown: false)
         for mode in MosaicMode.allCases {
             mosaicModePopup.addItem(withTitle: mode.title)
             mosaicModePopup.lastItem?.representedObject = mode.rawValue
         }
         mosaicModePopup.target = self
         mosaicModePopup.action = #selector(mosaicModeChanged(_:))
+        mosaicModePopup.setAccessibilityLabel("马赛克默认模式")
         mosaicModePopup.toolTip = "像素马赛克使用原图色块遮挡；彩色涂鸦使用色板颜色实心涂抹"
         self.mosaicModePopup = mosaicModePopup
 
-        let mosaicWidthPopup = PrefsPopUpButton()
+        let mosaicWidthPopup = NSPopUpButton(frame: .zero, pullsDown: false)
         for lineWidth in Annotation.mosaicLineWidthPresets {
             let brush = Int(Annotation.mosaicBrushWidth(lineWidth: lineWidth).rounded())
             mosaicWidthPopup.addItem(withTitle: "\(brush) pt")
@@ -1510,6 +1182,7 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         }
         mosaicWidthPopup.target = self
         mosaicWidthPopup.action = #selector(mosaicWidthChanged(_:))
+        mosaicWidthPopup.setAccessibilityLabel("马赛克笔刷粗细")
         self.mosaicWidthPopup = mosaicWidthPopup
 
         // 抓取行为与保存分两张卡片：一组是「截图时」，一组是「存到哪里」
@@ -1536,21 +1209,20 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
     // MARK: - 系统
 
     private func makeSystemRows() -> [NSView] {
-        let launch = makeSwitch(state: false) { [weak self] isOn in
-            self?.applyLaunchAtLogin(isOn)
-        }
+        let launch = NSSwitch()
+        launch.state = .off
+        launch.target = self
+        launch.action = #selector(launchSwitchChanged(_:))
+        launch.setAccessibilityLabel("开机自动启动")
         launchSwitch = launch
 
         let permissionLabel = NSTextField(labelWithString: "")
         permissionLabel.font = NSFont.systemFont(ofSize: 13, weight: .medium)
         permissionLabel.translatesAutoresizingMaskIntoConstraints = false
         self.permissionLabel = permissionLabel
-        let openPermission = SettingsButton(
-            title: "打开系统设置",
-            style: .secondary,
-            target: self,
-            action: #selector(openPermissionSettings)
-        )
+        let openPermission = NSButton(title: "打开系统设置", target: self, action: #selector(openPermissionSettings))
+        openPermission.bezelStyle = .regularSquare
+        openPermission.tintProminence = .none
         permissionButton = openPermission
         let permissionStack = NSStackView(views: [permissionLabel, openPermission])
         permissionStack.orientation = .horizontal
@@ -1862,12 +1534,6 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         return row
     }
 
-    private func makeSwitch(state: Bool, onToggle: @escaping (Bool) -> Void) -> SettingsSwitch {
-        let control = SettingsSwitch(isOn: state)
-        control.onToggle = onToggle
-        return control
-    }
-
     private func syncState() {
         // 使用说明要跟着设置走：录制新快捷键或恢复默认后立刻刷新
         usageIntroLabel?.stringValue = makeUsageIntroText()
@@ -1894,10 +1560,10 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         fullScreenRecorder?.shortcut = settings.fullScreenShortcut
         recordRecorder?.shortcut = settings.recordShortcut
         fullRecordRecorder?.shortcut = settings.fullRecordShortcut
-        soundSwitch?.isOn = settings.playSound
-        magnifierSwitch?.isOn = settings.showMagnifier
-        autoSaveSwitch?.isOn = settings.autoSave
-        recordMenuBarSwitch?.isOn = settings.recordIncludeMenuBar
+        soundSwitch?.state = settings.playSound ? .on : .off
+        magnifierSwitch?.state = settings.showMagnifier ? .on : .off
+        autoSaveSwitch?.state = settings.autoSave ? .on : .off
+        recordMenuBarSwitch?.state = settings.recordIncludeMenuBar ? .on : .off
         folderLabel?.stringValue = displayPath(settings.saveDirectory)
         refreshRecordFolderLabel()
         if let popup = historyPopup {
@@ -1957,12 +1623,38 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         let granted = ScreenPermission.isGranted
         permissionLabel?.stringValue = granted ? "已开启" : "未开启"
         permissionLabel?.textColor = granted ? .systemGreen : PrefsTheme.accent
-        permissionButton?.setTitleText(granted ? "系统设置" : "去开启")
+        permissionButton?.title = granted ? "系统设置" : "去开启"
     }
 
     private func refreshLaunchAtLoginState() {
         let status = SMAppService.mainApp.status
-        launchSwitch?.isOn = status == .enabled
+        launchSwitch?.state = status == .enabled ? .on : .off
+    }
+
+    // MARK: - 开关
+
+    @objc private func soundSwitchChanged(_ sender: NSSwitch) {
+        settings.playSound = sender.state == .on
+    }
+
+    @objc private func magnifierSwitchChanged(_ sender: NSSwitch) {
+        settings.showMagnifier = sender.state == .on
+    }
+
+    @objc private func autoSaveSwitchChanged(_ sender: NSSwitch) {
+        settings.autoSave = sender.state == .on
+    }
+
+    @objc private func clickOutsideSwitchChanged(_ sender: NSSwitch) {
+        settings.clickOutsideSelectionSelectsFullScreen = sender.state == .on
+    }
+
+    @objc private func recordMenuBarSwitchChanged(_ sender: NSSwitch) {
+        settings.recordIncludeMenuBar = sender.state == .on
+    }
+
+    @objc private func launchSwitchChanged(_ sender: NSSwitch) {
+        applyLaunchAtLogin(sender.state == .on)
     }
 
     private func setShortcut(_ shortcut: Shortcut, kind: HotkeyKind) {
@@ -2060,7 +1752,7 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
                 try SMAppService.mainApp.unregister()
             }
         } catch {
-            launchSwitch?.isOn = !enable
+            launchSwitch?.state = enable ? .off : .on
             let alert = NSAlert()
             alert.alertStyle = .warning
             alert.messageText = "无法更改开机启动"

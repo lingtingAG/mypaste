@@ -346,20 +346,16 @@ final class RecordingControllerTests: XCTestCase {
         let controller = PreferencesWindowController(settings: settings, onHotkeysChanged: { [] })
         let root = try XCTUnwrap(controller.makeSnapshotContentView(pageIndex: 2))
         let switchView = try XCTUnwrap(
-            root.descendants(of: NSView.self).first { $0.accessibilityLabel() == "录制系统菜单栏" },
+            root.descendants(of: NSSwitch.self).first { $0.accessibilityLabel() == "录制系统菜单栏" },
             "录屏页应有「录制系统菜单栏」开关"
         )
         XCTAssertFalse(settings.recordIncludeMenuBar, "开关默认关闭")
 
-        let click = try XCTUnwrap(NSEvent.mouseEvent(
-            with: .leftMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
-            windowNumber: switchView.window?.windowNumber ?? 0, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
-        ))
-        switchView.mouseDown(with: click)
+        switchView.performClick(nil)
         XCTAssertTrue(settings.recordIncludeMenuBar, "点击开关一次后应开启菜单栏录制")
         XCTAssertTrue(AppSettings(defaults: defaults).recordIncludeMenuBar, "开启状态应持久化")
 
-        switchView.mouseDown(with: click)
+        switchView.performClick(nil)
         XCTAssertFalse(settings.recordIncludeMenuBar, "再点一次应恢复关闭")
         XCTAssertFalse(AppSettings(defaults: defaults).recordIncludeMenuBar)
     }
