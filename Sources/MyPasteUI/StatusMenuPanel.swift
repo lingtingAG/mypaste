@@ -83,20 +83,23 @@ final class StatusMenuRowView: NSView {
         let iconColor: NSColor
         if activeFill {
             UITheme.brandAccent.setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7).fill()
+            NSBezierPath(
+                roundedRect: bounds,
+                xRadius: UITheme.menuRowCornerRadius,
+                yRadius: UITheme.menuRowCornerRadius
+            ).fill()
             fg = NSColor.white
             iconColor = NSColor.white
         } else if itemModel.isWarning {
-            let warningColor = NSColor(srgbRed: 0.78, green: 0.33, blue: 0.02, alpha: 1)
-            fg = warningColor
-            iconColor = warningColor
+            fg = UITheme.menuWarningTextColor
+            iconColor = UITheme.menuWarningTextColor
         } else {
             if !itemModel.isEnabled {
-                fg = NSColor(srgbRed: 0.62, green: 0.65, blue: 0.69, alpha: 1)
+                fg = UITheme.menuDisabledTextColor
             } else {
-                fg = NSColor(srgbRed: 0.078, green: 0.086, blue: 0.102, alpha: 1)
+                fg = UITheme.menuPrimaryTextColor
             }
-            iconColor = itemModel.isEnabled ? UITheme.brandAccent : NSColor(srgbRed: 0.62, green: 0.65, blue: 0.69, alpha: 1)
+            iconColor = itemModel.isEnabled ? UITheme.brandAccent : UITheme.menuDisabledTextColor
         }
 
         // 左侧图标：子项或状态行只在有勾选 / 符号时绘制，其余保留相同缩进
@@ -152,13 +155,21 @@ final class StatusMenuRowView: NSView {
             if activeFill {
                 (shortcut as NSString).draw(
                     at: CGPoint(x: kRect.midX - (shortcut as NSString).size(withAttributes: keyAttrs).width / 2, y: kRect.midY - 7.5),
-                    withAttributes: [.font: keyAttrs[.font]!, .foregroundColor: NSColor.white.withAlphaComponent(0.88)]
+                    withAttributes: [.font: keyAttrs[.font]!, .foregroundColor: UITheme.menuActiveShortcutColor]
                 )
             } else {
-                NSColor(srgbRed: 0.949, green: 0.957, blue: 0.969, alpha: 1).setFill()
-                NSBezierPath(roundedRect: kRect, xRadius: 5, yRadius: 5).fill()
-                NSColor(srgbRed: 0.84, green: 0.855, blue: 0.88, alpha: 1).setStroke()
-                let border = NSBezierPath(roundedRect: kRect.insetBy(dx: 0.5, dy: 0.5), xRadius: 5, yRadius: 5)
+                UITheme.keycapFill.setFill()
+                NSBezierPath(
+                    roundedRect: kRect,
+                    xRadius: UITheme.keycapCornerRadius,
+                    yRadius: UITheme.keycapCornerRadius
+                ).fill()
+                UITheme.keycapStroke.setStroke()
+                let border = NSBezierPath(
+                    roundedRect: kRect.insetBy(dx: 0.5, dy: 0.5),
+                    xRadius: UITheme.keycapCornerRadius,
+                    yRadius: UITheme.keycapCornerRadius
+                )
                 border.lineWidth = 1
                 border.stroke()
                 (shortcut as NSString).draw(
@@ -182,7 +193,7 @@ final class StatusMenuRowView: NSView {
             chevron.lineWidth = 1.4
             chevron.lineCapStyle = .round
             chevron.lineJoinStyle = .round
-            (activeFill ? NSColor.white : NSColor(srgbRed: 0.55, green: 0.58, blue: 0.63, alpha: 1)).setStroke()
+            (activeFill ? NSColor.white : UITheme.menuChevronColor).setStroke()
             chevron.stroke()
         }
     }
@@ -228,7 +239,7 @@ final class StatusMenuPanelView: NSView {
     var onClose: (() -> Void)?
     var onSizeChange: ((CGSize) -> Void)?
 
-    private let theme: InterfaceTheme
+    private let tokens: UITheme.ThemeTokens
     private let sections: [StatusMenuSectionModel]
     private let submenus: [String: [StatusMenuItemModel]]
     private let footerStatusTitle: String
@@ -259,7 +270,7 @@ final class StatusMenuPanelView: NSView {
         warningAction: (() -> Void)? = nil,
         headerShortcutText: String
     ) {
-        self.theme = theme
+        self.tokens = UITheme.tokens(for: theme)
         self.sections = sections
         self.submenus = submenus
         self.footerStatusTitle = footerStatusTitle
@@ -270,9 +281,7 @@ final class StatusMenuPanelView: NSView {
         self.headerShortcutText = headerShortcutText
         super.init(frame: NSRect(x: 0, y: 0, width: Self.panelWidth, height: 400))
         wantsLayer = true
-        layer?.backgroundColor = (theme == .stack
-            ? NSColor(srgbRed: 0.955, green: 0.968, blue: 0.976, alpha: 1)
-            : NSColor(srgbRed: 0.973, green: 0.978, blue: 0.984, alpha: 1)).cgColor
+        layer?.backgroundColor = tokens.menuPanelFill.cgColor
         rebuildRows(notifySize: false)
     }
 
@@ -289,31 +298,53 @@ final class StatusMenuPanelView: NSView {
         cardFrames = []
         separatorYValues = []
 
-        let isStack = theme == .stack
-        var y: CGFloat = isStack ? 66 : 8
-        let pitch: CGFloat = isStack ? 31 : 33
+        let usesCards = tokens.menuUsesCards
+        var y: CGFloat = tokens.menuTopInset
+        let pitch: CGFloat = tokens.menuRowPitch
 
         for (sectionIndex, section) in sections.enumerated() {
-            if isStack {
+            if usesCards {
                 let cardStart = y
-                sectionTitleFrames.append((section.title, CGRect(x: 20, y: cardStart + 5, width: 200, height: 20)))
-                var rowY = cardStart + 26
+                sectionTitleFrames.append((section.title, CGRect(
+                    x: tokens.menuTitleX,
+                    y: cardStart + tokens.menuTitleTopOffset,
+                    width: tokens.menuTitleWidth,
+                    height: tokens.menuTitleHeight
+                )))
+                var rowY = cardStart + tokens.menuFirstRowTopOffset
                 for item in section.items {
-                    rowY = appendItem(item, atY: rowY, x: 14, width: Self.panelWidth - 28, height: 29, step: pitch)
+                    rowY = appendItem(
+                        item, atY: rowY, x: tokens.menuRowX,
+                        width: Self.panelWidth - tokens.menuRowWidthInset,
+                        height: tokens.menuRowHeight, step: pitch
+                    )
                 }
-                let cardBottom = rowY + 5
-                cardFrames.append(CGRect(x: 9, y: cardStart, width: Self.panelWidth - 18, height: cardBottom - cardStart))
-                y = cardBottom + 10
+                let cardBottom = rowY + tokens.menuCardBottomPadding
+                cardFrames.append(CGRect(
+                    x: tokens.menuCardX, y: cardStart,
+                    width: Self.panelWidth - tokens.menuCardWidthInset,
+                    height: cardBottom - cardStart
+                ))
+                y = cardBottom + tokens.menuCardGap
             } else {
-                sectionTitleFrames.append((section.title, CGRect(x: 16, y: y, width: 220, height: 20)))
-                y += 22
+                sectionTitleFrames.append((section.title, CGRect(
+                    x: tokens.menuTitleX,
+                    y: y + tokens.menuTitleTopOffset,
+                    width: tokens.menuTitleWidth,
+                    height: tokens.menuTitleHeight
+                )))
+                y += tokens.menuFirstRowTopOffset
                 for item in section.items {
-                    y = appendItem(item, atY: y, x: 8, width: Self.panelWidth - 16, height: 31, step: pitch)
+                    y = appendItem(
+                        item, atY: y, x: tokens.menuRowX,
+                        width: Self.panelWidth - tokens.menuRowWidthInset,
+                        height: tokens.menuRowHeight, step: pitch
+                    )
                 }
                 if sectionIndex < sections.count - 1 {
-                    y += 3
+                    y += tokens.menuSectionSeparatorTopGap
                     separatorYValues.append(y)
-                    y += 9
+                    y += tokens.menuSectionSeparatorBottomGap
                 }
             }
         }
@@ -329,29 +360,33 @@ final class StatusMenuPanelView: NSView {
                 tooltip: warningTitle,
                 onSelect: warningAction
             )
-            if isStack {
+            if usesCards {
                 // 方案 C 内容区全部收进白卡容器：告警行单独成卡，不裸落在卡片外的底板上
                 let cardStart = y
                 let nextRowY = appendItem(
                     warningItem,
-                    atY: cardStart + 5,
-                    x: 14,
-                    width: Self.panelWidth - 28,
-                    height: 30,
-                    step: 32
+                    atY: cardStart + tokens.menuWarningCardTopOffset,
+                    x: tokens.menuRowX,
+                    width: Self.panelWidth - tokens.menuRowWidthInset,
+                    height: tokens.menuWarningRowHeight,
+                    step: tokens.menuWarningRowStep
                 )
-                let cardBottom = nextRowY + 5
+                let cardBottom = nextRowY + tokens.menuCardBottomPadding
                 cardFrames.append(CGRect(
-                    x: 9,
+                    x: tokens.menuCardX,
                     y: cardStart,
-                    width: Self.panelWidth - 18,
+                    width: Self.panelWidth - tokens.menuCardWidthInset,
                     height: cardBottom - cardStart
                 ))
-                y = cardBottom + 10
+                y = cardBottom + tokens.menuCardGap
             } else {
-                separatorYValues.append(y + 2)
-                y += 10
-                y = appendItem(warningItem, atY: y, x: 8, width: Self.panelWidth - 16, height: 30, step: 32)
+                separatorYValues.append(y + tokens.menuWarningSeparatorOffset)
+                y += tokens.menuWarningTopGap
+                y = appendItem(
+                    warningItem, atY: y, x: tokens.menuRowX,
+                    width: Self.panelWidth - tokens.menuRowWidthInset,
+                    height: tokens.menuWarningRowHeight, step: tokens.menuWarningRowStep
+                )
             }
         }
 
@@ -445,12 +480,16 @@ final class StatusMenuPanelView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        if theme == .stack {
+        if tokens.menuUsesCards {
             drawStackHeader()
             NSColor.white.setFill()
-            NSColor(srgbRed: 0.906, green: 0.925, blue: 0.945, alpha: 1).setStroke()
+            tokens.menuCardStroke.setStroke()
             for rect in cardFrames {
-                let path = NSBezierPath(roundedRect: rect, xRadius: 9, yRadius: 9)
+                let path = NSBezierPath(
+                    roundedRect: rect,
+                    xRadius: tokens.menuCardCornerRadius,
+                    yRadius: tokens.menuCardCornerRadius
+                )
                 path.fill()
                 path.lineWidth = 1
                 path.stroke()
@@ -462,12 +501,12 @@ final class StatusMenuPanelView: NSView {
                 at: CGPoint(x: rect.minX, y: rect.midY - 7),
                 withAttributes: [
                     .font: NSFont.systemFont(ofSize: 10.5, weight: .semibold),
-                    .foregroundColor: NSColor(srgbRed: 0.43, green: 0.47, blue: 0.52, alpha: 1),
+                    .foregroundColor: UITheme.menuSectionTitleColor,
                 ]
             )
         }
 
-        NSColor(srgbRed: 0.89, green: 0.91, blue: 0.93, alpha: 1).setFill()
+        UITheme.menuSeparatorColor.setFill()
         for y in separatorYValues {
             NSRect(x: 14, y: y, width: Self.panelWidth - 28, height: 1).fill()
         }
@@ -476,8 +515,8 @@ final class StatusMenuPanelView: NSView {
     private func drawStackHeader() {
         let headerRect = NSRect(x: 0, y: 0, width: bounds.width, height: 56)
         NSGradient(colors: [
-            NSColor(srgbRed: 0.086, green: 0.318, blue: 0.349, alpha: 1),
-            NSColor(srgbRed: 0.031, green: 0.145, blue: 0.180, alpha: 1),
+            UITheme.menuHeaderGradientStart,
+            UITheme.menuHeaderGradientEnd,
         ])?.draw(in: headerRect, angle: -50)
 
         if let context = NSGraphicsContext.current?.cgContext {
@@ -495,7 +534,7 @@ final class StatusMenuPanelView: NSView {
         let textWidth = (headerShortcutText as NSString).size(withAttributes: attrs).width
         (headerShortcutText as NSString).draw(
             at: CGPoint(x: Self.panelWidth - textWidth - 16, y: 21),
-            withAttributes: [.font: attrs[.font]!, .foregroundColor: NSColor.white.withAlphaComponent(0.78)]
+            withAttributes: [.font: attrs[.font]!, .foregroundColor: UITheme.menuHeaderShortcutColor]
         )
     }
 

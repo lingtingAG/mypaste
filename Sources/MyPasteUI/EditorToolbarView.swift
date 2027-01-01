@@ -68,20 +68,27 @@ final class ToolbarButton: NSView {
     ) {
         self.theme = theme
         self.labelText = labelText
-        let spec = Self.spec(for: theme, hasLabel: labelText != nil)
-        self.buttonWidth = spec.width
-        self.buttonHeight = spec.height
-        super.init(frame: NSRect(x: 0, y: 0, width: spec.width, height: spec.height))
+        let tokens = UITheme.tokens(for: theme)
+        let hasLabel = labelText != nil
+        let width = hasLabel ? tokens.labeledButtonWidth : tokens.iconButtonWidth
+        let height = hasLabel ? tokens.labeledButtonHeight : tokens.iconButtonHeight
+        self.buttonWidth = width
+        self.buttonHeight = height
+        super.init(frame: NSRect(x: 0, y: 0, width: width, height: height))
         self.toolTip = tooltip
         setAccessibilityLabel(accessibilityLabel)
         // 自绘 NSView，不走 NSButtonCell：彻底避免其 9.5pt 高度固有尺寸约束与 28pt 高度冲突导致按钮越框/挤到右边缘，
         // 同时杜绝图像退化时 AppKit 画系统标题「格式」。
-        self.image = Self.symbol(names: symbolNames, pointSize: spec.pointSize, weight: .medium)
+        self.image = Self.symbol(
+            names: symbolNames,
+            pointSize: hasLabel ? tokens.labeledSymbolPointSize : tokens.iconSymbolPointSize,
+            weight: .medium
+        )
         wantsLayer = true
-        layer?.cornerRadius = spec.cornerRadius
+        layer?.cornerRadius = hasLabel ? tokens.labeledButtonCornerRadius : tokens.iconButtonCornerRadius
         translatesAutoresizingMaskIntoConstraints = false
-        widthAnchor.constraint(equalToConstant: spec.width).isActive = true
-        heightAnchor.constraint(equalToConstant: spec.height).isActive = true
+        widthAnchor.constraint(equalToConstant: width).isActive = true
+        heightAnchor.constraint(equalToConstant: height).isActive = true
         updateBackground()
     }
 
@@ -108,17 +115,6 @@ final class ToolbarButton: NSView {
         needsDisplay = true
         if bounds.contains(convert(event.locationInWindow, from: nil)) {
             performClick(self)
-        }
-    }
-
-    static func spec(for theme: InterfaceTheme, hasLabel: Bool) -> (width: CGFloat, height: CGFloat, cornerRadius: CGFloat, pointSize: CGFloat) {
-        switch theme {
-        case .viewfinder:
-            return hasLabel ? (62, 28, 7, 13) : (30, 28, 7, 13.5)
-        case .crosshair:
-            return hasLabel ? (62, 28, 14, 13) : (28, 28, 8, 13)
-        case .stack:
-            return hasLabel ? (66, 30, 15, 13) : (28, 28, 12, 13)
         }
     }
 
@@ -217,24 +213,21 @@ final class ToolbarButton: NSView {
 
     /// 底色（强调 / 选中 / 悬停 / 默认）走 `layer.backgroundColor`，并用 `CATransaction` 做过渡。
     func updateBackground() {
+        let tokens = UITheme.tokens(for: theme)
         let target: CGColor
         let fg: NSColor
         if isAccent {
-            if theme == .crosshair {
-                target = (isHovering ? NSColor.white.withAlphaComponent(0.14) : NSColor.clear).cgColor
-            } else {
-                target = UITheme.brandAccent.withAlphaComponent(isHovering ? 0.95 : 1).cgColor
-            }
+            target = (isHovering ? tokens.accentHoverFill : tokens.accentFill).cgColor
             fg = NSColor.white
         } else if isSelectedState {
-            target = UITheme.selectedFill.cgColor
-            fg = theme == .crosshair ? UITheme.brandAccent : NSColor.white
+            target = tokens.selectedFill.cgColor
+            fg = tokens.selectedInk
         } else if isHovering {
             target = UITheme.hoverFill.cgColor
             fg = NSColor.white
         } else {
             target = NSColor.clear.cgColor
-            fg = NSColor.white.withAlphaComponent(0.92)
+            fg = UITheme.inkDimmed
         }
         if iconForeground != fg || tintedIcon == nil {
             iconForeground = fg
@@ -258,22 +251,22 @@ final class ToolbarButton: NSView {
 
     /// 描边只在宽度或颜色真的变化时才写图层（提示描边用强调色；方案 B 的强调按钮用白描边）。
     private func updateHintStroke(on layer: CALayer) {
-        let wantsHint = isHinted
-        let wantsOutline = isAccent && theme == .crosshair
-        let targetWidth: CGFloat = wantsHint ? 1 : (wantsOutline ? 1.2 : 0)
-        let targetColor = strokeColor(wantsHint: wantsHint)?.cgColor
+        let tokens = UITheme.tokens(for: theme)
+        let targetWidth: CGFloat
+        let targetColor: NSColor?
+        if isHinted {
+            targetWidth = UITheme.hintStrokeWidth
+            targetColor = UITheme.hintStrokeColor
+        } else if isAccent {
+            targetWidth = tokens.accentOutlineWidth
+            targetColor = tokens.accentOutlineColor
+        } else {
+            targetWidth = 0
+            targetColor = nil
+        }
+        let target = targetColor?.cgColor
         if layer.borderWidth != targetWidth { layer.borderWidth = targetWidth }
-        if layer.borderColor != targetColor { layer.borderColor = targetColor }
-    }
-
-    private func strokeColor(wantsHint: Bool) -> NSColor? {
-        if wantsHint {
-            return NSColor.controlAccentColor.withAlphaComponent(0.9)
-        }
-        if isAccent, theme == .crosshair {
-            return NSColor.white.withAlphaComponent(0.85)
-        }
-        return nil
+        if layer.borderColor != target { layer.borderColor = target }
     }
 
     /// 可用态（撤销 / 重做）的透明度过渡。
@@ -324,7 +317,7 @@ private final class ColorSwatchButton: NSButton {
         )
         swatch.nsColor.setFill()
         NSBezierPath(ovalIn: circle).fill()
-        NSColor.black.withAlphaComponent(0.35).setStroke()
+        UITheme.swatchBorderColor.setStroke()
         let border = NSBezierPath(ovalIn: circle.insetBy(dx: -0.5, dy: -0.5))
         border.lineWidth = 1
         border.stroke()
@@ -334,7 +327,7 @@ private final class ColorSwatchButton: NSButton {
             ring.lineWidth = 1.5
             ring.stroke()
         } else if isHovering {
-            NSColor.white.withAlphaComponent(0.55).setStroke()
+            UITheme.swatchHoverRingColor.setStroke()
             let ring = NSBezierPath(ovalIn: circle.insetBy(dx: -3, dy: -3))
             ring.lineWidth = 1
             ring.stroke()
@@ -381,10 +374,15 @@ private final class WidthDotButton: NSButton {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override func draw(_ dirtyRect: NSRect) {
+        let tokens = UITheme.tokens(for: theme)
         if isSelectedState || isHovering {
-            let fill: NSColor = isSelectedState ? UITheme.selectedFill : NSColor.white.withAlphaComponent(0.12)
+            let fill: NSColor = isSelectedState ? tokens.selectedFill : UITheme.hoverFill
             fill.setFill()
-            NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 2), xRadius: 5, yRadius: 5).fill()
+            NSBezierPath(
+                roundedRect: bounds.insetBy(dx: 1, dy: 2),
+                xRadius: UITheme.highlightCornerRadius,
+                yRadius: UITheme.highlightCornerRadius
+            ).fill()
         }
         let height = min(8, max(2, lineWidth))
         let dot = NSRect(
@@ -393,8 +391,8 @@ private final class WidthDotButton: NSButton {
             width: 12,
             height: height
         )
-        let fg: NSColor = (isSelectedState && theme == .crosshair) ? UITheme.brandAccent : .white
-        fg.withAlphaComponent(0.92).setFill()
+        let fg: NSColor = isSelectedState ? tokens.selectedDotInk : UITheme.inkDimmed
+        fg.setFill()
         NSBezierPath(roundedRect: dot, xRadius: height / 2, yRadius: height / 2).fill()
     }
 
@@ -438,12 +436,17 @@ private final class MosaicBrushDotButton: NSButton {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override func draw(_ dirtyRect: NSRect) {
+        let tokens = UITheme.tokens(for: theme)
         if isSelectedState || isHovering {
-            let fill: NSColor = isSelectedState ? UITheme.selectedFill : NSColor.white.withAlphaComponent(0.1)
+            let fill: NSColor = isSelectedState ? tokens.selectedFill : UITheme.softHoverFill
             fill.setFill()
-            NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 7, yRadius: 7).fill()
+            NSBezierPath(
+                roundedRect: bounds.insetBy(dx: 1, dy: 1),
+                xRadius: UITheme.brushHighlightCornerRadius,
+                yRadius: UITheme.brushHighlightCornerRadius
+            ).fill()
         }
-        let fg: NSColor = (isSelectedState && theme == .crosshair) ? UITheme.brandAccent : .white
+        let fg: NSColor = isSelectedState ? tokens.selectedInk : NSColor.white
         fg.setFill()
         let d = dotDiameter
         NSBezierPath(ovalIn: NSRect(x: (bounds.width - d) / 2, y: (bounds.height - d) / 2, width: d, height: d)).fill()
@@ -485,7 +488,7 @@ final class MosaicModeSegmentView: NSView {
 
     /// 当前分段选中项文字色（方案 A/C 为白，方案 B 为深青，与 selectedFill 配套）；绘制直接使用它。
     var selectedLabelColor: NSColor {
-        theme == .crosshair ? UITheme.brandAccent : NSColor.white
+        UITheme.tokens(for: theme).selectedInk
     }
 
     func update(mode: MosaicMode) {
@@ -495,24 +498,37 @@ final class MosaicModeSegmentView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        NSColor.white.withAlphaComponent(0.08).setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
+        let tokens = UITheme.tokens(for: theme)
+        UITheme.segmentTrackFill.setFill()
+        NSBezierPath(
+            roundedRect: bounds,
+            xRadius: UITheme.segmentTrackCornerRadius,
+            yRadius: UITheme.segmentTrackCornerRadius
+        ).fill()
         let half = (bounds.width - 8) / 2
         for (index, mode) in [MosaicMode.pixel, MosaicMode.doodle].enumerated() {
             let segRect = NSRect(x: 3 + CGFloat(index) * (half + 2), y: 3, width: half, height: bounds.height - 6)
             let isSelected = selectedMode == mode
             if isSelected {
-                UITheme.selectedFill.setFill()
-                NSBezierPath(roundedRect: segRect, xRadius: 6, yRadius: 6).fill()
+                tokens.selectedFill.setFill()
+                NSBezierPath(
+                    roundedRect: segRect,
+                    xRadius: UITheme.segmentCornerRadius,
+                    yRadius: UITheme.segmentCornerRadius
+                ).fill()
             } else if hoverIndex == index {
-                NSColor.white.withAlphaComponent(0.08).setFill()
-                NSBezierPath(roundedRect: segRect, xRadius: 6, yRadius: 6).fill()
+                UITheme.segmentHoverFill.setFill()
+                NSBezierPath(
+                    roundedRect: segRect,
+                    xRadius: UITheme.segmentCornerRadius,
+                    yRadius: UITheme.segmentCornerRadius
+                ).fill()
             }
             let fg: NSColor
             if isSelected {
                 fg = selectedLabelColor
             } else {
-                fg = NSColor.white.withAlphaComponent(0.76)
+                fg = UITheme.segmentIdleLabelColor
             }
             let attributes: [NSAttributedString.Key: Any] = [
                 .font: NSFont.systemFont(ofSize: 11.5, weight: isSelected ? .semibold : .regular),
@@ -594,13 +610,17 @@ private final class FontSizeButton: NSButton {
 
     override func draw(_ dirtyRect: NSRect) {
         if isHovering {
-            NSColor.white.withAlphaComponent(0.1).setFill()
-            NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 5, yRadius: 5).fill()
+            UITheme.softHoverFill.setFill()
+            NSBezierPath(
+                roundedRect: bounds.insetBy(dx: 1, dy: 1),
+                xRadius: UITheme.highlightCornerRadius,
+                yRadius: UITheme.highlightCornerRadius
+            ).fill()
         }
         let title = "字号 \(Int(fontSize))"
         let attributes: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 10.5, weight: .medium),
-            .foregroundColor: NSColor.white.withAlphaComponent(0.88),
+            .foregroundColor: UITheme.fontSizeLabelColor,
         ]
         let size = (title as NSString).size(withAttributes: attributes)
         (title as NSString).draw(
@@ -608,7 +628,7 @@ private final class FontSizeButton: NSButton {
             withAttributes: attributes
         )
 
-        NSColor.white.withAlphaComponent(0.42).setStroke()
+        UITheme.chevronStrokeColor.setStroke()
         let chevronX = bounds.width - 11
         let centerY = bounds.midY
         let up = NSBezierPath()
@@ -685,24 +705,24 @@ private final class ToolbarSeparator: NSView {
 
 /// 方案 C 的分段胶囊舱：把一组工具按钮包在略亮的圆角底面里。
 private final class ToolbarPodView: NSView {
-    init(buttons: [NSView]) {
+    init(buttons: [NSView], tokens: UITheme.ThemeTokens) {
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = 15
-        layer?.backgroundColor = NSColor.white.withAlphaComponent(0.07).cgColor
+        layer?.cornerRadius = tokens.podCornerRadius
+        layer?.backgroundColor = tokens.podFill.cgColor
         translatesAutoresizingMaskIntoConstraints = false
         let stack = NSStackView(views: buttons)
         stack.orientation = .horizontal
         stack.alignment = .centerY
-        stack.spacing = 2
+        stack.spacing = tokens.podSpacing
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
-            stack.topAnchor.constraint(equalTo: topAnchor, constant: 2),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
-            heightAnchor.constraint(equalToConstant: 32),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: tokens.podInsetX),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -tokens.podInsetX),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: tokens.podInsetY),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -tokens.podInsetY),
+            heightAnchor.constraint(equalToConstant: tokens.podHeight),
         ])
     }
 
@@ -909,7 +929,8 @@ public final class EditorToolbarView: NSView {
         textOptionsStack = NSStackView()
         mosaicOptionsStack = NSStackView()
 
-        layer?.cornerRadius = appliedTheme == .viewfinder ? 11 : (appliedTheme == .crosshair ? 14 : 16)
+        let tokens = UITheme.tokens(for: appliedTheme)
+        layer?.cornerRadius = tokens.panelCornerRadius
         toolButtons = [:]
         for tool in Self.tools {
             toolButtons[tool] = makeToolButton(tool)
@@ -940,10 +961,10 @@ public final class EditorToolbarView: NSView {
         let row1 = NSStackView()
         row1.orientation = .horizontal
         row1.alignment = .centerY
-        row1.spacing = appliedTheme == .stack ? 6 : 2
+        row1.spacing = tokens.toolRowSpacing
         row1.translatesAutoresizingMaskIntoConstraints = false
 
-        let labeledCopy = appliedTheme != .crosshair
+        let labeledCopy = tokens.copyButtonShowsLabel
         let copyButton = ToolbarButton(
             symbolNames: ["doc.on.doc"],
             tooltip: "复制\(Self.shortcutHint(for: .copy))",
@@ -973,14 +994,19 @@ public final class EditorToolbarView: NSView {
         closeButton.target = self
         closeButton.action = #selector(closeClicked)
 
-        if appliedTheme == .stack {
-            let pod1 = ToolbarPodView(buttons: [toolButtons[.move]!, toolButtons[.rectangle]!, toolButtons[.ellipse]!, toolButtons[.arrow]!])
-            let pod2 = ToolbarPodView(buttons: [
-                toolButtons[.pen]!, toolButtons[.marker]!, toolButtons[.text]!, toolButtons[.mosaic]!,
-                toolButtons[.blur]!, toolButtons[.number]!, toolButtons[.eraser]!,
-            ])
-            let pod3 = ToolbarPodView(buttons: [undoButton, redoButton])
-            row1.spacing = 8
+        if tokens.groupsToolsInPods {
+            let pod1 = ToolbarPodView(
+                buttons: [toolButtons[.move]!, toolButtons[.rectangle]!, toolButtons[.ellipse]!, toolButtons[.arrow]!],
+                tokens: tokens
+            )
+            let pod2 = ToolbarPodView(
+                buttons: [
+                    toolButtons[.pen]!, toolButtons[.marker]!, toolButtons[.text]!, toolButtons[.mosaic]!,
+                    toolButtons[.blur]!, toolButtons[.number]!, toolButtons[.eraser]!,
+                ],
+                tokens: tokens
+            )
+            let pod3 = ToolbarPodView(buttons: [undoButton, redoButton], tokens: tokens)
             row1.addArrangedSubview(pod1)
             row1.addArrangedSubview(pod2)
             row1.addArrangedSubview(pod3)
@@ -1073,7 +1099,7 @@ public final class EditorToolbarView: NSView {
         }
         let sizeLabel = NSTextField(labelWithString: "笔刷 32 pt")
         sizeLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
-        sizeLabel.textColor = NSColor.white.withAlphaComponent(0.86)
+        sizeLabel.textColor = UITheme.mosaicSizeLabelColor
         sizeLabel.toolTip = "当前马赛克笔刷直径"
         sizeLabel.translatesAutoresizingMaskIntoConstraints = false
         sizeLabel.widthAnchor.constraint(equalToConstant: 68).isActive = true
