@@ -46,6 +46,8 @@ extension SelectionCanvasView {
             // 绘制中 AppKit 通常发 mouseDragged。这条若走到，十字线与放大镜也要跟着光标走
             invalidateCursor(from: previous, to: point)
             invalidateAnnotationPreviewChange(old: previewAnnotation, new: previewAnnotation, selection: selection ?? .zero)
+        } else if shouldDrawMosaicCursorRing {
+            invalidateCursor(from: previous, to: point)
         }
         updateCursor(at: point)
     }
@@ -168,14 +170,14 @@ extension SelectionCanvasView {
             let new = Geometry.movedRect(initial, by: delta, in: bounds)
             selection = new
             layoutToolbar()
-            invalidateSelectionChange(old: old, new: new, oldCursor: nil, newCursor: nil)
+            invalidateSelectionChange(old: old, new: new, oldCursor: previousCursor, newCursor: point)
 
         case let .resizing(handle, initial):
             let old = selection
             let new = Geometry.resizedRect(initial, handle: handle, to: point, in: bounds)
             selection = new
             layoutToolbar()
-            invalidateSelectionChange(old: old, new: new, oldCursor: nil, newCursor: nil)
+            invalidateSelectionChange(old: old, new: new, oldCursor: previousCursor, newCursor: point)
 
         case let .movingAnnotation(_, start, initial):
             let delta = CGPoint(x: point.x - start.x, y: point.y - start.y)
@@ -226,7 +228,13 @@ extension SelectionCanvasView {
                 let dirtyRect = Annotation.geometry(for: kind, lineWidth: strokeWidth)
                     .painted
                     .offsetBy(dx: selection.minX, dy: selection.minY)
-                invalidateRects([dirtyRect])
+                var rects = [dirtyRect]
+                if shouldDrawMosaicCursorRing {
+                    for cursor in [previousCursor, point].compactMap({ $0 }) {
+                        rects.append(mosaicCursorRingRect(at: cursor))
+                    }
+                }
+                invalidateRects(rects)
             } else {
                 let oldRect = currentAnnotation.map { annotationRectInView($0, selection: selection) }
                 updateCurrentAnnotation(to: point, shift: shift)

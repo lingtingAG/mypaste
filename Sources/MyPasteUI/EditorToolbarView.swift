@@ -422,7 +422,7 @@ private final class MosaicBrushDotButton: NSButton {
         let brush = Annotation.mosaicBrushWidth(lineWidth: lineWidth)
         self.dotDiameter = (brush / 3.6).rounded()
         self.theme = theme
-        super.init(frame: NSRect(x: 0, y: 0, width: 28, height: 26))
+        super.init(frame: NSRect(x: 0, y: 0, width: 28, height: 22))
         isBordered = false
         title = ""
         refusesFirstResponder = true
@@ -431,7 +431,7 @@ private final class MosaicBrushDotButton: NSButton {
         setAccessibilityLabel("马赛克笔刷 \(diameter) pt")
         translatesAutoresizingMaskIntoConstraints = false
         widthAnchor.constraint(equalToConstant: 28).isActive = true
-        heightAnchor.constraint(equalToConstant: 26).isActive = true
+        heightAnchor.constraint(equalToConstant: 22).isActive = true
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -472,11 +472,11 @@ final class MosaicModeSegmentView: NSView {
     init(selectedMode: MosaicMode, theme: InterfaceTheme) {
         self.selectedMode = selectedMode
         self.theme = theme
-        super.init(frame: NSRect(x: 0, y: 0, width: 184, height: 28))
+        super.init(frame: NSRect(x: 0, y: 0, width: 168, height: 22))
         wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
-        widthAnchor.constraint(equalToConstant: 184).isActive = true
-        heightAnchor.constraint(equalToConstant: 28).isActive = true
+        widthAnchor.constraint(equalToConstant: 168).isActive = true
+        heightAnchor.constraint(equalToConstant: 22).isActive = true
         setAccessibilityLabel("马赛克模式")
     }
 
@@ -727,6 +727,7 @@ public final class EditorToolbarView: NSView {
     private var contentStack: NSStackView?
     private var contentHeight: CGFloat = 72
     private var contentWidth: CGFloat = 544
+    private var fixedInnerWidth: CGFloat = 524
     private var appliedTheme: InterfaceTheme
     private var settingsObserver: NSObjectProtocol?
 
@@ -1004,6 +1005,7 @@ public final class EditorToolbarView: NSView {
         row2.alignment = .centerY
         row2.spacing = 1
         row2.translatesAutoresizingMaskIntoConstraints = false
+        row2.heightAnchor.constraint(equalToConstant: 22).isActive = true
         for (index, button) in colorButtons.enumerated() {
             button.target = self
             button.action = #selector(colorClicked(_:))
@@ -1064,12 +1066,21 @@ public final class EditorToolbarView: NSView {
         sizeLabel.textColor = NSColor.white.withAlphaComponent(0.86)
         sizeLabel.toolTip = "当前马赛克笔刷直径"
         sizeLabel.translatesAutoresizingMaskIntoConstraints = false
-        sizeLabel.widthAnchor.constraint(equalToConstant: 76).isActive = true
+        sizeLabel.widthAnchor.constraint(equalToConstant: 68).isActive = true
         mosaicSizeLabel = sizeLabel
         mosaicOptionsStack.setCustomSpacing(8, after: mosaicWidthButtons.last!)
         mosaicOptionsStack.addArrangedSubview(sizeLabel)
         mosaicOptionsStack.isHidden = true
         row2.addArrangedSubview(mosaicOptionsStack)
+
+        // 末尾弹性间隔：吸收 row2 多出的宽度，防止 drawOptionsStack 被横向拉伸撑出色板与线宽之间的空档；
+        // row2 自身 hugging 设为 1，保证外层 content 始终把它拉满到与 row1 相同的左右边界（不再右对齐缩在中间/偏右）。
+        let row2Spacer = NSView()
+        row2Spacer.translatesAutoresizingMaskIntoConstraints = false
+        row2Spacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        row2Spacer.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        row2.addArrangedSubview(row2Spacer)
+        row2.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
 
         let content = NSStackView(views: [row1, row2])
         content.orientation = .vertical
@@ -1086,6 +1097,21 @@ public final class EditorToolbarView: NSView {
             content.topAnchor.constraint(equalTo: topAnchor),
             content.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
+        // 面板内宽一次性固定为「第一行自然宽」与「马赛克行自然宽」的较大者：
+        // 之后切换工具/模式只让尾部弹性间隔伸缩，面板宽度、两行左右边界均不跳动。
+        let savedMosaicHidden = mosaicOptionsStack.isHidden
+        let savedDrawHidden = drawOptionsStack.isHidden
+        let savedTextHidden = textOptionsStack.isHidden
+        drawOptionsStack.isHidden = true
+        textOptionsStack.isHidden = true
+        mosaicOptionsStack.isHidden = false
+        row2.layoutSubtreeIfNeeded()
+        let mosaicRowInner = row2.fittingSize.width
+        mosaicOptionsStack.isHidden = savedMosaicHidden
+        drawOptionsStack.isHidden = savedDrawHidden
+        textOptionsStack.isHidden = savedTextHidden
+        let row1Inner = row1.fittingSize.width
+        fixedInnerWidth = max(row1Inner, mosaicRowInner)
         layoutSubtreeIfNeeded()
         updateContentSize()
     }
@@ -1099,7 +1125,7 @@ public final class EditorToolbarView: NSView {
         let row2 = contentStack.arrangedSubviews[1]
         row1.layoutSubtreeIfNeeded()
         row2.layoutSubtreeIfNeeded()
-        let width = max(row1.fittingSize.width, row2.fittingSize.width) + 20
+        let width = fixedInnerWidth + 20
         let height = row1.fittingSize.height + row2.fittingSize.height + contentStack.spacing + 8 + 7
         contentWidth = max(544, ceil(width))
         contentHeight = max(64, ceil(height))
@@ -1125,7 +1151,9 @@ public final class EditorToolbarView: NSView {
         case .arrow: return ["arrow.up.right"]
         case .pen: return ["pencil.tip"]
         case .marker: return ["highlighter"]
-        case .text: return ["textformat", "character", "textformat.alt"]
+        // 注意：textformat / textformat.size 在中文本地化下会被 SF Symbols 本地化成「格式」「大小」二字，character 会变成「字」；
+        // 因此用保持拉丁方框图形的 a.square 与恒为线条图形的 text.alignleft，避免文字按钮画成文字标签。
+        case .text: return ["a.square", "text.alignleft"]
         case .mosaic: return ["square.grid.3x3.fill", "square.grid.3x3"]
         // 高斯模糊用水滴半填图标，避免原镜头滤镜圆环在小尺寸下与马赛克九宫格混淆
         case .blur: return ["drop.halffull", "drop.fill", "camera.filters"]
@@ -1156,7 +1184,7 @@ public final class EditorToolbarView: NSView {
         return " (\(label))"
     }
 
-    @objc private func toolClicked(_ sender: NSButton) {
+    @objc private func toolClicked(_ sender: ToolbarButton) {
         let index = sender.tag - 100
         guard index >= 0, index < Self.tools.count else { return }
         delegate?.toolbar(self, perform: .selectTool(Self.tools[index]))

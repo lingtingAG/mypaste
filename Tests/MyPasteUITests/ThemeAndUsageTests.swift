@@ -344,6 +344,78 @@ final class ThemeAndUsageTests: XCTestCase {
         }
     }
 
+    func testRowTwoStartsAtLeadingMarginAndPanelWidthStaysStableAcrossTools() {
+        let originalTheme = AppSettings.shared.interfaceTheme
+        defer { AppSettings.shared.interfaceTheme = originalTheme }
+
+        for theme in InterfaceTheme.allCases {
+            AppSettings.shared.interfaceTheme = theme
+            let toolbar = EditorToolbarView()
+            var widths: [CGFloat] = []
+            var heights: [CGFloat] = []
+
+            for tool in [Tool.move, .pen, .text, .mosaic] {
+                toolbar.update(
+                    tool: tool, color: .red, lineWidth: 4, fontSize: 20,
+                    showsTextOptions: tool == .text, isTextEditing: false,
+                    canUndo: true, canRedo: true, showsMosaicOptions: tool == .mosaic
+                )
+                let size = toolbar.intrinsicContentSize
+                toolbar.frame = NSRect(origin: .zero, size: size)
+                toolbar.layoutSubtreeIfNeeded()
+                widths.append(size.width)
+                heights.append(size.height)
+
+                let outerStacks = toolbar.subviews.compactMap { $0 as? NSStackView }
+                guard let contentStack = outerStacks.first, contentStack.arrangedSubviews.count == 2 else {
+                    return XCTFail("\(theme) 工具栏外层栈结构异常")
+                }
+                let row1 = contentStack.arrangedSubviews[0]
+                let row2 = contentStack.arrangedSubviews[1]
+                let row1Rect = row1.convert(row1.bounds, to: toolbar)
+                let row2Rect = row2.convert(row2.bounds, to: toolbar)
+                XCTAssertEqual(row2Rect.minX, row1Rect.minX, accuracy: 0.5, "\(theme) \(tool.title) 第二行左缘必须与第一行一致")
+                XCTAssertEqual(row2Rect.width, row1Rect.width, accuracy: 1.0, "\(theme) \(tool.title) 第二行宽度应与第一行一致")
+                XCTAssertEqual(row2Rect.height, 22, accuracy: 0.5, "\(theme) \(tool.title) 第二行高度必须统一为 22pt")
+
+                let swatches = toolbar.descendants(of: NSView.self).filter {
+                    ($0.accessibilityLabel() ?? "").hasPrefix("颜色 ") && $0.tag >= 300 && $0.tag < 310
+                }.sorted { $0.tag < $1.tag }
+                guard let firstSwatch = swatches.first, let lastSwatch = swatches.last else {
+                    return XCTFail("未找到颜色色板")
+                }
+                let firstRect = firstSwatch.convert(firstSwatch.bounds, to: toolbar)
+                XCTAssertEqual(firstRect.minX, 10, accuracy: 0.5, "\(theme) \(tool.title) 色板必须紧贴左侧内边距（实测 \(firstRect.minX)）")
+
+                // 色板末端与右侧选项区起点不得被横向拉开（弹性间隔必须吸收余量而不是拉伸选项栈）
+                let optionDots = toolbar.descendants(of: NSView.self).filter {
+                    let label = $0.accessibilityLabel() ?? ""
+                    return !$0.isHidden && $0.convert($0.bounds, to: toolbar).height > 0 &&
+                        (label.hasPrefix("线条粗细 ") || label.hasPrefix("马赛克笔刷 "))
+                }.sorted { $0.tag < $1.tag }
+                if tool == .pen || tool == .move {
+                    let lastColorMaxX = lastSwatch.convert(lastSwatch.bounds, to: toolbar).maxX
+                    let firstDotMinX = try! XCTUnwrap(optionDots.first).convert(optionDots[0].bounds, to: toolbar).minX
+                    XCTAssertLessThan(firstDotMinX - lastColorMaxX, 24, "\(theme) 色板与线宽点之间不应被拉伸撑出大空档（实测间距 \(firstDotMinX - lastColorMaxX)）")
+                }
+            }
+            XCTAssertEqual(Set(widths).count, 1, "\(theme) 切换工具时面板宽度不应跳动（实测宽度 \(widths)）")
+            XCTAssertEqual(Set(heights).count, 1, "\(theme) 切换工具时面板高度不应跳动（实测高度 \(heights)）")
+        }
+    }
+
+    func testTextToolIconUsesNonChineseWordSymbolSize() {
+        let toolbar = EditorToolbarView()
+        toolbar.frame = NSRect(origin: .zero, size: toolbar.intrinsicContentSize)
+        toolbar.layoutSubtreeIfNeeded()
+        let textButton = toolbar.descendants(of: ToolbarButton.self).first { $0.accessibilityLabel() == "文字" }
+        let button = try! XCTUnwrap(textButton)
+        let size = try! XCTUnwrap(button.image).size
+        // textformat 在中文本地化 Bundle 下会变成 24×13 的「格式」二字；a.square 为约 15×14 的图形图标
+        XCTAssertLessThan(size.width, 22, "文字工具图标不得使用会被本地化为中文词的符号（实测 \(size)）")
+        XCTAssertGreaterThan(size.height, 10)
+    }
+
     // MARK: - 自绘菜单栏下拉面板
 
     private func sampleMenuPanel(theme: InterfaceTheme) -> StatusMenuPanelView {
@@ -550,9 +622,12 @@ final class ThemeAndUsageTests: XCTestCase {
         send(canvas, window: window, type: .leftMouseDragged, at: CGPoint(x: 290, y: 175))
 
         // 光标圆环脏区覆盖笔刷外沿，且面积远小于整屏
+        XCTAssertTrue(canvas.shouldDrawMosaicCursorRing)
         let ring = canvas.mosaicCursorRingRect(at: CGPoint(x: 290, y: 175))
+        let dragDirty = canvas.lastDragInvalidationRects
+        XCTAssertTrue(dragDirty.contains { $0.contains(ring) }, "拖动笔刷时新圆环必须完整标脏")
         let dirty = canvas.cursorDirtyRects(old: nil, new: CGPoint(x: 290, y: 175))
-        XCTAssertTrue(dirty.contains { $0.intersects(ring) })
+        XCTAssertTrue(dirty.contains { $0.contains(ring) })
 
         // 未松手直接导出：最后一笔彩色涂鸦也必须带上正确的模式、颜色与粗细
         let prepared = try XCTUnwrap(canvas.prepareForExport())

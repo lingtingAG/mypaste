@@ -50,7 +50,7 @@ extension SelectionCanvasView {
             if selection == nil {
                 drawCrosshair(at: cursorPoint, in: context)
             }
-            if tool == .mosaic {
+            if shouldDrawMosaicCursorRing {
                 let ringRect = mosaicCursorRingRect(at: cursorPoint)
                 if dirtyRect.intersects(ringRect) {
                     drawMosaicCursorRing(at: cursorPoint, in: context)
@@ -96,6 +96,10 @@ extension SelectionCanvasView {
     var isCreatingSelection: Bool {
         if case .creating = dragState { return true }
         return false
+    }
+
+    var shouldDrawMosaicCursorRing: Bool {
+        tool == .mosaic && selection != nil && !isCreatingSelection
     }
 
     /// 马赛克笔刷光标外沿：绘制与光标脏区共用同一个函数，保证拖动光标不留圆环残影。
@@ -609,7 +613,7 @@ extension SelectionCanvasView {
                 // 放大镜外描边 lineWidth 2，脏区外扩 2pt
                 rects.append(Self.magnifierUnionRect(for: point, in: bounds.size).insetBy(dx: -2, dy: -2))
             }
-            if tool == .mosaic {
+            if shouldDrawMosaicCursorRing {
                 rects.append(mosaicCursorRingRect(at: point))
             }
         }
@@ -676,6 +680,11 @@ extension SelectionCanvasView {
         if shouldDrawMagnifier {
             for point in [oldCursor, newCursor].compactMap({ $0 }) {
                 rects.append(Self.magnifierUnionRect(for: point, in: bounds.size).insetBy(dx: -2, dy: -2))
+            }
+        }
+        if shouldDrawMosaicCursorRing {
+            for point in [oldCursor, newCursor].compactMap({ $0 }) {
+                rects.append(mosaicCursorRingRect(at: point))
             }
         }
         invalidateRects(rects)

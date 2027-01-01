@@ -194,7 +194,7 @@ swift test
 swift run MyPasteSnapshots docs/snapshots
 ```
 
-- `swift test --disable-sandbox`：108 个核心测试 + 210 个 UI 测试，共 318 个，全部通过。除既有回归外，新增马赛克四档笔刷宽度映射、彩色涂鸦纯色渲染与像素模式区分、三套菜单栏图标与 AppIcon 差异、三套主题工具栏原地重建（含分段开关文字色随主题刷新）与面板不溢出、选中态随主题变化、自绘下拉面板内联展开子菜单与 Esc 关闭、快捷键失败提示行与 Popover 无引用环释放断言、选中马赛克不污染画笔线宽、使用说明 commandShortcuts 全覆盖 / 列顺序 / 零截断与零丢项断言、主题/马赛克设置持久化与画布彩色涂鸦未松手导出保留测试。
+- `swift test --disable-sandbox`：108 个核心测试 + 212 个 UI 测试，共 320 个，全部通过。除既有回归外，新增马赛克四档笔刷宽度映射、彩色涂鸦纯色渲染与像素模式区分、三套菜单栏图标与 AppIcon 差异、三套主题工具栏原地重建（含分段开关文字色随主题刷新）与面板不溢出、选中态随主题变化、自绘下拉面板内联展开子菜单与 Esc 关闭、快捷键失败提示行与 Popover 无引用环释放断言、选中马赛克不污染画笔线宽、使用说明 commandShortcuts 全覆盖 / 列顺序 / 零截断与零丢项断言、主题/马赛克设置持久化与画布彩色涂鸦未松手导出保留测试。
 - `swift run --disable-sandbox MyPasteSnapshots docs/snapshots`：离屏渲染 18 张 UI 预览（含合成结果、提示条、设置窗口四个分页、三套界面主题工具栏与下拉面板对比 `13-interface-themes.png`、整页使用说明长图 `14-preferences-usage-full.png`），不弹出窗口，也不需要屏幕录制权限。
 - 调试时也可通过 URL 动作：
 

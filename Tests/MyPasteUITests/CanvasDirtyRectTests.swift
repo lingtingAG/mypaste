@@ -53,6 +53,8 @@ final class CanvasDirtyRectTests: XCTestCase {
     // MARK: - 选区
 
     func testCreatingSelectionInvalidatesEverythingThatChanges() throws {
+        canvas.tool = .mosaic
+        XCTAssertFalse(canvas.shouldDrawMosaicCursorRing, "拖选截图范围前不得显示马赛克笔刷圆环")
         let start = CGPoint(x: 200, y: 200)
         sendMouse(.leftMouseDown, at: start)
         var previousSelection = try XCTUnwrap(canvas.selection)
@@ -60,6 +62,7 @@ final class CanvasDirtyRectTests: XCTestCase {
         for point in [CGPoint(x: 240, y: 230), CGPoint(x: 320, y: 300), CGPoint(x: 400, y: 360)] {
             let oldBadge = canvas.sizeBadgeLayout(for: previousSelection).pill
             sendMouse(.leftMouseDragged, at: point)
+            XCTAssertFalse(canvas.shouldDrawMosaicCursorRing, "拖选截图范围时不得显示马赛克笔刷圆环")
             let current = try XCTUnwrap(canvas.selection)
             let rects = canvas.lastDragInvalidationRects
             XCTAssertFalse(rects.isEmpty)
