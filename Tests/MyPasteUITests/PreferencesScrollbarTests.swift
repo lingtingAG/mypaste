@@ -31,7 +31,7 @@ final class PreferencesScrollbarTests: XCTestCase {
 
         XCTAssertEqual(root.bounds.width, 880, "滚动条不占布局宽度后窗口应保持 880 宽")
         let scrollViews = Self.scrollViews(in: root)
-        XCTAssertEqual(scrollViews.count, 4, "快捷键 / 截图与保存 / 系统 / 使用说明 四个分页")
+        XCTAssertEqual(scrollViews.count, 5, "快捷键 / 截图与保存 / 系统 / 使用说明 / 录屏 五个分页")
         for scrollView in scrollViews {
             XCTAssertEqual(scrollView.scrollerStyle, .overlay)
             XCTAssertTrue(scrollView.verticalScroller is PrefsScroller)

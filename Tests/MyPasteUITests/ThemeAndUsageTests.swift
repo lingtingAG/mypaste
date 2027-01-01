@@ -540,7 +540,7 @@ final class ThemeAndUsageTests: XCTestCase {
         XCTAssertEqual(globalGrid.pairs.first?.keyText, recorded.displayString)
         XCTAssertTrue(controller.usageIntroText.contains(recorded.displayString))
 
-        // 四个分页仍然不横向滚动
+        // 五个分页仍然不横向滚动
         for scrollView in Self.scrollViews(in: root) {
             XCTAssertEqual(scrollView.contentView.frame.width, scrollView.documentView?.frame.width)
         }

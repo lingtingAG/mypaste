@@ -3,7 +3,8 @@ import PackageDescription
 
 let package = Package(
     name: "MyPaste",
-    platforms: [.macOS(.v14)],
+    // 录屏用 SCRecordingOutput（macOS 15 起）；tools 5.9 没有 .v15 枚举，用字符串版本号
+    platforms: [.macOS("15.0")],
     products: [
         .executable(name: "MyPaste", targets: ["MyPaste"]),
         .executable(name: "MyPasteSnapshots", targets: ["MyPasteSnapshots"]),

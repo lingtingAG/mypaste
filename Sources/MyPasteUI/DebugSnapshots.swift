@@ -157,6 +157,7 @@ public enum DebugSnapshots {
         try renderPreferences(directory: directory, outputs: &outputs)
         try renderHistory(desktop: desktop, directory: directory, outputs: &outputs)
         try renderMenuBarIcon(directory: directory, outputs: &outputs)
+        try renderRecordingIndicator(directory: directory, outputs: &outputs)
         if let usageDoc = preferencesFullUsageView() {
             try write(usageDoc, name: "14-preferences-usage-full.png", to: directory, outputs: &outputs)
         }
@@ -250,12 +251,13 @@ public enum DebugSnapshots {
         settings.pinShortcut = .pin
         settings.fullScreenShortcut = .fullScreen
         let controller = PreferencesWindowController(settings: settings, onHotkeysChanged: { [] })
-        // 四个分页各出一张：侧边栏选中态、卡片与控件在每个分页都要成立
+        // 五个分页各出一张：侧边栏选中态、卡片与控件在每个分页都要成立
         let names = [
             "08-preferences.png",
             "08b-preferences-capture.png",
             "08c-preferences-system.png",
             "08d-preferences-usage.png",
+            "08e-preferences-recording.png",
         ]
         for (index, name) in names.enumerated() {
             guard let view = controller.makeSnapshotContentView(pageIndex: index),
@@ -335,6 +337,37 @@ public enum DebugSnapshots {
             }
         }) else { return }
         try write(image, name: "11-menubar-icon.png", to: directory, outputs: &outputs)
+    }
+
+    /// 录制提示用的就是状态栏按钮的 attributedTitle；这里按浅色 / 深色栏各画一条，肉眼能确认红点与计时。
+    @MainActor
+    private static func renderRecordingIndicator(directory: URL, outputs: inout [URL]) throws {
+        let canvasSize = CGSize(width: 760, height: 190)
+        guard let image = OffscreenRenderer.render(size: canvasSize, scale: 2, draw: { context in
+            NSColor(calibratedWhite: 0.95, alpha: 1).setFill()
+            CGRect(origin: .zero, size: canvasSize).fill()
+            drawText("菜单栏录制提示（图标 + 红点 + 已录时长，浅色 / 深色栏）", at: CGPoint(x: 28, y: 22), font: .systemFont(ofSize: 14, weight: .semibold), color: .black)
+
+            let bars: [(y: CGFloat, appearance: NSAppearance.Name, fill: NSColor, foreground: NSColor)] = [
+                (64, .aqua, NSColor.white, NSColor.black),
+                (118, .darkAqua, NSColor(calibratedWhite: 0.12, alpha: 1), NSColor.white),
+            ]
+            for bar in bars {
+                let rect = CGRect(x: 28, y: bar.y, width: 330, height: 28)
+                bar.fill.setFill()
+                NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6).fill()
+                NSAppearance(named: bar.appearance)?.performAsCurrentDrawingAppearance {
+                    context.saveGState()
+                    context.translateBy(x: rect.minX + 12, y: rect.minY + 5)
+                    bar.foreground.set()
+                    MenuBarIcon.draw(in: context, theme: .viewfinder)
+                    context.restoreGState()
+                    RecordingIndicator.attributedTitle(elapsedSeconds: 75)
+                        .draw(at: CGPoint(x: rect.minX + 34, y: rect.minY + 5))
+                }
+            }
+        }) else { return }
+        try write(image, name: "15-recording-indicator.png", to: directory, outputs: &outputs)
     }
 
     @MainActor

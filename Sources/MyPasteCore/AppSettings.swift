@@ -78,6 +78,8 @@ public final class AppSettings {
             prefix + "jpegQuality": 0.92,
             prefix + "pinLimit": 20,
             prefix + "captureDelaySeconds": 0,
+            prefix + "recordDelaySeconds": 0,
+            prefix + "recordingResolution": RecordingResolution.native.rawValue,
             Key.mosaicMode: MosaicMode.doodle.rawValue,
             Key.mosaicLineWidth: 8.0,
             Key.interfaceTheme: InterfaceTheme.viewfinder.rawValue,
@@ -98,6 +100,11 @@ public final class AppSettings {
     public var fullScreenShortcut: Shortcut {
         get { shortcut(forKey: "fullScreenShortcut") ?? .fullScreen }
         set { setShortcut(newValue, forKey: "fullScreenShortcut") }
+    }
+
+    public var recordShortcut: Shortcut {
+        get { shortcut(forKey: "recordShortcut") ?? .record }
+        set { setShortcut(newValue, forKey: "recordShortcut") }
     }
 
     public var playSound: Bool {
@@ -238,6 +245,27 @@ public final class AppSettings {
         set {
             set([0, 3, 5].contains(newValue) ? newValue : 0, key: "captureDelaySeconds")
         }
+    }
+
+    /// 开始录屏前的倒计时：仅允许 0 / 3 / 5 / 10 秒。
+    public static let recordDelays = [0, 3, 5, 10]
+
+    public var recordDelaySeconds: Int {
+        get {
+            let value = defaults.integer(forKey: prefix + "recordDelaySeconds")
+            return Self.recordDelays.contains(value) ? value : 0
+        }
+        set { set(Self.recordDelays.contains(newValue) ? newValue : 0, key: "recordDelaySeconds") }
+    }
+
+    /// 录屏分辨率档位；未知取值回落到原始分辨率。
+    public var recordingResolution: RecordingResolution {
+        get {
+            guard let raw = defaults.string(forKey: prefix + "recordingResolution"),
+                  let resolution = RecordingResolution(rawValue: raw) else { return .native }
+            return resolution
+        }
+        set { set(newValue.rawValue, key: "recordingResolution") }
     }
 
     /// 同时保留的贴图数量上限。到达上限时由用户选择替换哪一张，或取消本次贴图。

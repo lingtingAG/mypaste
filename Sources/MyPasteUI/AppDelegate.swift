@@ -6,6 +6,7 @@ import MyPasteCore
 public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopoverDelegate {
     private let settings = AppSettings.shared
     private let hotKeyCenter = HotKeyCenter()
+    private let recording = RecordingController()
     private let pinBoard = PinBoard()
     private lazy var captureController = CaptureController(pinBoard: pinBoard)
     private lazy var historyController = HistoryWindowController(pinBoard: pinBoard)
@@ -47,6 +48,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         NSApp.setActivationPolicy(.accessory)
         setupMainMenu()
         setupStatusItem()
+        recording.onPhaseChange = { [weak self] phase in self?.applyRecordingPhase(phase) }
         // 录制快捷键期间暂停全局热键，结束后统一恢复（成功/取消都走 endRecording）
         ShortcutRecorderButton.onRecordingStateChange = { [weak self] isRecording in
             guard let self else { return }
@@ -107,6 +109,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
+        // 尽力收尾：退出前让系统把文件写完，但进程随即结束，录制中的文件可能不完整
+        recording.stop()
         pinBoard.persist()
     }
 
@@ -269,12 +273,47 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     }
 
     @objc private func refreshStatusItemTooltip() {
-        statusItem?.button?.toolTip = statusItemTooltip
         if appliedStatusMenuTheme != settings.interfaceTheme {
             setupStatusItem()
         } else {
             applyAppIconThemeIfNeeded()
         }
+        refreshRecordingIndicator()
+    }
+
+    private var recordingTimer: Timer?
+    private var recordingStartedAt: Date?
+
+    private func applyRecordingPhase(_ phase: RecordingController.Phase) {
+        recordingTimer?.invalidate()
+        recordingTimer = nil
+        recordingStartedAt = phase == .recording ? Date() : nil
+        if phase == .recording {
+            // common 模式：菜单展开期间计时也照常刷新
+            let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+                // 定时器挂在主 RunLoop 上，回调必然在主线程
+                MainActor.assumeIsolated { self?.refreshRecordingIndicator() }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            recordingTimer = timer
+        }
+        refreshRecordingIndicator()
+    }
+
+    private func refreshRecordingIndicator() {
+        guard let item = statusItem, let button = item.button else { return }
+        guard let startedAt = recordingStartedAt else {
+            item.length = NSStatusItem.squareLength
+            button.imagePosition = .imageOnly
+            button.attributedTitle = NSAttributedString(string: "")
+            button.toolTip = statusItemTooltip
+            return
+        }
+        let elapsed = Int(Date().timeIntervalSince(startedAt))
+        item.length = NSStatusItem.variableLength
+        button.imagePosition = .imageLeading
+        button.attributedTitle = RecordingIndicator.attributedTitle(elapsedSeconds: elapsed)
+        button.toolTip = "正在录屏 · \(RecordingDuration.text(seconds: elapsed))"
     }
 
     private func closeStatusMenus() {
@@ -338,6 +377,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 items: [
                     StatusMenuItemModel(id: "capture", title: "截图", symbol: "viewfinder", shortcut: settings.captureShortcut.displayString) { [weak self] in self?.captureRegion() },
                     StatusMenuItemModel(id: "fullscreen", title: "全屏截图", symbol: "rectangle.dashed", shortcut: settings.fullScreenShortcut.displayString) { [weak self] in self?.captureFullScreen() },
+                    StatusMenuItemModel(id: "record", title: recording.phase == .recording ? "停止录屏" : "开始录屏", symbol: recording.phase == .recording ? "stop.circle" : "record.circle", shortcut: settings.recordShortcut.displayString) { [weak self] in self?.toggleRecording() },
                     StatusMenuItemModel(id: "picker", title: "取色器", symbol: "eyedropper") { [weak self] in self?.openColorPicker() },
                     StatusMenuItemModel(id: "delay", title: "截图倒计时", symbol: "timer", submenuKey: "delay"),
                 ]
@@ -416,6 +456,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             shortcut: settings.fullScreenShortcut.displayString
         )
         addMenuItem(to: menu, title: "取色器", symbol: "eyedropper", action: #selector(openColorPicker))
+        addMenuItem(
+            to: menu,
+            title: recording.phase == .recording ? "停止录屏" : "开始录屏",
+            symbol: recording.phase == .recording ? "stop.circle" : "record.circle",
+            action: #selector(toggleRecording),
+            shortcut: settings.recordShortcut.displayString
+        )
         let delayItem = NSMenuItem(title: "截图倒计时", action: nil, keyEquivalent: "")
         let delayMenu = NSMenu()
         for (title, seconds) in [("立即", 0), ("3 秒", 3), ("5 秒", 5)] {
@@ -571,6 +618,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         }) == nil {
             failures.append("全屏截图 \(settings.fullScreenShortcut.displayString)")
         }
+        if hotKeyCenter.register(settings.recordShortcut, handler: { [weak self] in
+            Task { @MainActor in self?.toggleRecording() }
+        }) == nil {
+            failures.append("录屏 \(settings.recordShortcut.displayString)")
+        }
         hotKeyFailures = failures
         if !failures.isEmpty {
             NSLog("MyPaste hotkey registration failed: %@", failures.joined(separator: ", "))
@@ -692,6 +744,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
 
     @objc private func openPermissionSettings() {
         ScreenPermission.openSystemSettings()
+    }
+
+    @objc private func toggleRecording() {
+        recording.toggle()
     }
 
     @objc private func showAbout() {

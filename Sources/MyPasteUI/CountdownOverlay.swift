@@ -31,7 +31,9 @@ enum CountdownOverlay {
             try? await Task.sleep(nanoseconds: 1_000_000_000)
             remaining -= 1
         }
-        return !cancelled
+        // 任务被取消时上面的 sleep 会立刻返回，循环会把剩下的秒数空跑完；
+        // 不把取消算进返回值，最后一步的取消就会被报告成「继续」
+        return !cancelled && !Task.isCancelled
     }
 
     static func panelFrame(size: CGSize, in screenFrame: CGRect) -> CGRect {

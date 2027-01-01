@@ -13,6 +13,7 @@ public struct Shortcut: Codable, Equatable, Hashable, Sendable {
 
     public static let capture = Shortcut(keyCode: UInt32(kVK_F1))
     public static let pin = Shortcut(keyCode: UInt32(kVK_F3))
+    public static let record = Shortcut(keyCode: UInt32(kVK_F2))
     public static let fullScreen = Shortcut(
         keyCode: UInt32(kVK_F1),
         modifiers: UInt32(optionKey)

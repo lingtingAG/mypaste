@@ -829,14 +829,16 @@ private enum HotkeyKind {
     case capture
     case pin
     case fullScreen
+    case record
 }
 
-/// 设置窗口的四个分页
+/// 设置窗口的五个分页
 enum PreferencesPage: Int, CaseIterable {
     case hotkeys
     case capture
     case system
     case usage
+    case recording
 
     var title: String {
         switch self {
@@ -844,6 +846,7 @@ enum PreferencesPage: Int, CaseIterable {
         case .capture: return "截图与保存"
         case .system: return "系统"
         case .usage: return "使用说明"
+        case .recording: return "录屏"
         }
     }
 
@@ -853,6 +856,7 @@ enum PreferencesPage: Int, CaseIterable {
         case .capture: return "所有图片只在本机处理，不联网、不上传"
         case .system: return "主题外观、开机启动与屏幕录制权限"
         case .usage: return "与说明文档同序：全局快捷键 → 截图编辑器 → 贴图窗口 → 注意事项"
+        case .recording: return "分辨率、开始前倒计时与快捷键；录制期间菜单栏显示红点与已录时长"
         }
     }
 
@@ -862,6 +866,7 @@ enum PreferencesPage: Int, CaseIterable {
         case .capture: return "camera"
         case .system: return "gearshape"
         case .usage: return "book"
+        case .recording: return "record.circle"
         }
     }
 }
@@ -876,7 +881,12 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
     private(set) var captureRecorder: ShortcutRecorderButton?
     private var pinRecorder: ShortcutRecorderButton?
     private var fullScreenRecorder: ShortcutRecorderButton?
-    private var hotkeyWarningLabel: NSTextField?
+    /// internal：回归测试需要模拟录制完成
+    private(set) var recordRecorder: ShortcutRecorderButton?
+    /// 快捷键冲突与注册失败提示：快捷键页与录屏页各有一份
+    private var hotkeyWarningLabels: [NSTextField] = []
+    private var resolutionPopup: NSPopUpButton?
+    private var recordDelayPopup: NSPopUpButton?
     private var soundSwitch: SettingsSwitch?
     private var magnifierSwitch: SettingsSwitch?
     private var autoSaveSwitch: SettingsSwitch?
@@ -1183,6 +1193,7 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         case .capture: return makeCaptureRows()
         case .system: return makeSystemRows()
         case .usage: return makeUsageRows()
+        case .recording: return makeRecordingRows()
         }
     }
 
@@ -1272,14 +1283,7 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         pin.onRecord = { [weak self] shortcut in self?.setShortcut(shortcut, kind: .pin) }
         fullScreen.onRecord = { [weak self] shortcut in self?.setShortcut(shortcut, kind: .fullScreen) }
 
-        let warning = NSTextField(labelWithString: "")
-        warning.font = NSFont.systemFont(ofSize: 11, weight: .regular)
-        warning.textColor = PrefsTheme.accent
-        warning.lineBreakMode = .byWordWrapping
-        warning.maximumNumberOfLines = 2
-        warning.preferredMaxLayoutWidth = Self.contentWidth - 32
-        warning.translatesAutoresizingMaskIntoConstraints = false
-        hotkeyWarningLabel = warning
+        let warning = makeHotkeyWarningLabel()
 
         let resetHotkeys = SettingsButton(
             title: "恢复默认快捷键",
@@ -1295,6 +1299,64 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         // 冲突提示与「恢复默认」放在同一张卡片底部：都是快捷键这一组的操作
         card.addRow(makeRow(title: "", control: resetHotkeys, isCompact: true))
         return [card, warning]
+    }
+
+    private func makeHotkeyWarningLabel() -> NSTextField {
+        let warning = NSTextField(labelWithString: "")
+        warning.font = NSFont.systemFont(ofSize: 11, weight: .regular)
+        warning.textColor = PrefsTheme.accent
+        warning.lineBreakMode = .byWordWrapping
+        warning.maximumNumberOfLines = 2
+        warning.preferredMaxLayoutWidth = Self.contentWidth - 32
+        warning.translatesAutoresizingMaskIntoConstraints = false
+        hotkeyWarningLabels.append(warning)
+        return warning
+    }
+
+    private func showHotkeyWarning(_ text: String) {
+        for label in hotkeyWarningLabels { label.stringValue = text }
+    }
+
+    // MARK: - 录屏
+
+    private func makeRecordingRows() -> [NSView] {
+        let record = ShortcutRecorderButton(shortcut: settings.recordShortcut)
+        recordRecorder = record
+        record.onRecord = { [weak self] shortcut in self?.setShortcut(shortcut, kind: .record) }
+
+        let warning = makeHotkeyWarningLabel()
+
+        let resolutionPopup = PrefsPopUpButton()
+        for resolution in RecordingResolution.allCases {
+            resolutionPopup.addItem(withTitle: resolution.title)
+            resolutionPopup.lastItem?.representedObject = resolution.rawValue
+        }
+        resolutionPopup.target = self
+        resolutionPopup.action = #selector(recordingResolutionChanged(_:))
+        resolutionPopup.toolTip = "按屏幕宽高比缩小，不会放大超过屏幕原始像素"
+        self.resolutionPopup = resolutionPopup
+
+        let delayPopup = PrefsPopUpButton()
+        for seconds in AppSettings.recordDelays {
+            delayPopup.addItem(withTitle: seconds == 0 ? "立即" : "\(seconds) 秒")
+            delayPopup.lastItem?.tag = seconds
+        }
+        delayPopup.target = self
+        delayPopup.action = #selector(recordDelayChanged(_:))
+        delayPopup.toolTip = "倒计时期间按 Esc 或点击倒计时取消；再按一次录屏快捷键也会取消"
+        self.recordDelayPopup = delayPopup
+
+        let card = SettingsCardView()
+        card.addRow(makeRow(title: "开始 / 停止录屏", control: record))
+        card.addRow(makeRow(title: "分辨率", control: resolutionPopup))
+        card.addRow(makeRow(title: "开始前倒计时", control: delayPopup))
+
+        let hint = NSTextField(wrappingLabelWithString: "录制鼠标所在的屏幕，不录音频；文件存到「截图与保存」里的保存位置。")
+        hint.font = NSFont.systemFont(ofSize: 11, weight: .regular)
+        hint.textColor = PrefsTheme.secondaryText
+        hint.preferredMaxLayoutWidth = Self.contentWidth - 32
+        hint.translatesAutoresizingMaskIntoConstraints = false
+        return [card, warning, hint]
     }
 
     // MARK: - 截图与保存
@@ -1505,6 +1567,7 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
             (settings.captureShortcut.displayString, "区域截图"),
             (settings.pinShortcut.displayString, "贴图剪贴板"),
             (settings.fullScreenShortcut.displayString, "全屏截图到剪贴板"),
+            (settings.recordShortcut.displayString, "开始 / 停止录屏"),
         ]
         let globalGrid = UsageGridView(items: globalItems, columns: 3, keycapWidth: 58, totalWidth: width)
         usageGlobalGrid = globalGrid
@@ -1764,6 +1827,7 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
             settings.captureShortcut.displayString,
             settings.pinShortcut.displayString,
             settings.fullScreenShortcut.displayString,
+            settings.recordShortcut.displayString,
         ])
         themePicker?.setSelected(settings.interfaceTheme)
         if let popup = mosaicModePopup {
@@ -1779,6 +1843,7 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         captureRecorder?.shortcut = settings.captureShortcut
         pinRecorder?.shortcut = settings.pinShortcut
         fullScreenRecorder?.shortcut = settings.fullScreenShortcut
+        recordRecorder?.shortcut = settings.recordShortcut
         soundSwitch?.isOn = settings.playSound
         magnifierSwitch?.isOn = settings.showMagnifier
         autoSaveSwitch?.isOn = settings.autoSave
@@ -1806,6 +1871,17 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         if let popup = delayPopup {
             let seconds = settings.captureDelaySeconds
             if let index = popup.itemArray.firstIndex(where: { $0.tag == seconds }) {
+                popup.selectItem(at: index)
+            }
+        }
+        if let popup = recordDelayPopup {
+            if let index = popup.itemArray.firstIndex(where: { $0.tag == settings.recordDelaySeconds }) {
+                popup.selectItem(at: index)
+            }
+        }
+        if let popup = resolutionPopup {
+            let raw = settings.recordingResolution.rawValue
+            if let index = popup.itemArray.firstIndex(where: { ($0.representedObject as? String) == raw }) {
                 popup.selectItem(at: index)
             }
         }
@@ -1838,18 +1914,20 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
     }
 
     private func setShortcut(_ shortcut: Shortcut, kind: HotkeyKind) {
-        let conflict: Bool
+        let others: [Shortcut]
         switch kind {
         case .capture:
-            conflict = shortcut == settings.pinShortcut || shortcut == settings.fullScreenShortcut
+            others = [settings.pinShortcut, settings.fullScreenShortcut, settings.recordShortcut]
         case .pin:
-            conflict = shortcut == settings.captureShortcut || shortcut == settings.fullScreenShortcut
+            others = [settings.captureShortcut, settings.fullScreenShortcut, settings.recordShortcut]
         case .fullScreen:
-            conflict = shortcut == settings.captureShortcut || shortcut == settings.pinShortcut
+            others = [settings.captureShortcut, settings.pinShortcut, settings.recordShortcut]
+        case .record:
+            others = [settings.captureShortcut, settings.pinShortcut, settings.fullScreenShortcut]
         }
-        guard !conflict else {
+        guard !others.contains(shortcut) else {
             NSSound.beep()
-            hotkeyWarningLabel?.stringValue = "该快捷键已经被 MyPaste 的其他功能占用，请换一个。"
+            showHotkeyWarning("该快捷键已经被 MyPaste 的其他功能占用，请换一个。")
             syncState()
             return
         }
@@ -1858,6 +1936,7 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         case .capture: settings.captureShortcut = shortcut
         case .pin: settings.pinShortcut = shortcut
         case .fullScreen: settings.fullScreenShortcut = shortcut
+        case .record: settings.recordShortcut = shortcut
         }
         // 快捷键写成功后立刻刷新使用说明：说明里引用的就是当前快捷键
         syncState()
@@ -1867,9 +1946,9 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
     private func applyHotkeys() {
         let failures = onHotkeysChanged()
         if failures.isEmpty {
-            hotkeyWarningLabel?.stringValue = ""
+            showHotkeyWarning("")
         } else {
-            hotkeyWarningLabel?.stringValue = "快捷键注册失败：\(failures.joined(separator: "、"))。可能被其他应用占用。"
+            showHotkeyWarning("快捷键注册失败：\(failures.joined(separator: "、"))。可能被其他应用占用。")
         }
     }
 
@@ -1888,6 +1967,16 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
 
     @objc private func captureDelayChanged(_ sender: NSPopUpButton) {
         settings.captureDelaySeconds = sender.selectedTag()
+    }
+
+    @objc private func recordDelayChanged(_ sender: NSPopUpButton) {
+        settings.recordDelaySeconds = sender.selectedTag()
+    }
+
+    @objc private func recordingResolutionChanged(_ sender: NSPopUpButton) {
+        guard let raw = sender.selectedItem?.representedObject as? String,
+              let resolution = RecordingResolution(rawValue: raw) else { return }
+        settings.recordingResolution = resolution
     }
 
     @objc private func mosaicModeChanged(_ sender: NSPopUpButton) {
@@ -1977,6 +2066,7 @@ public final class PreferencesWindowController: NSObject, NSWindowDelegate {
         settings.captureShortcut = .capture
         settings.pinShortcut = .pin
         settings.fullScreenShortcut = .fullScreen
+        settings.recordShortcut = .record
         syncState()
         applyHotkeys()
     }

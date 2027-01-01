@@ -1219,6 +1219,114 @@ final class CoreTests: XCTestCase {
         XCTAssertTrue(AppSettings(defaults: defaults).clickOutsideSelectionSelectsFullScreen)
     }
 
+    func testRecordShortcutDefaultsAndPersists() throws {
+        let suite = "com.mypaste.tests.recordShortcut"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        XCTAssertEqual(AppSettings(defaults: defaults).recordShortcut, .record)
+
+        let settings = AppSettings(defaults: defaults)
+        let custom = Shortcut(keyCode: 40, modifiers: UInt32(cmdKey))
+        settings.recordShortcut = custom
+        XCTAssertEqual(AppSettings(defaults: defaults).recordShortcut, custom)
+    }
+
+    // MARK: - 录屏：分辨率档位、时长文本、设置
+
+    func testNativeResolutionKeepsScreenPixels() {
+        let size = RecordingResolution.native.pixelSize(screenSize: CGSize(width: 1512, height: 982), scale: 2)
+        XCTAssertEqual(size.width, 3024)
+        XCTAssertEqual(size.height, 1964)
+        XCTAssertTrue(size.isNative)
+    }
+
+    func testReducedResolutionScalesShortSideAndKeepsAspectRatio() {
+        let screen = CGSize(width: 1512, height: 982)
+        let p1440 = RecordingResolution.p1440.pixelSize(screenSize: screen, scale: 2)
+        XCTAssertEqual(p1440.width, 2216)
+        XCTAssertEqual(p1440.height, 1440)
+        XCTAssertFalse(p1440.isNative)
+
+        let p1080 = RecordingResolution.p1080.pixelSize(screenSize: screen, scale: 2)
+        XCTAssertEqual(p1080.width, 1662)
+        XCTAssertEqual(p1080.height, 1080)
+        XCTAssertFalse(p1080.isNative)
+
+        let p720 = RecordingResolution.p720.pixelSize(screenSize: screen, scale: 2)
+        XCTAssertEqual(p720.width, 1108)
+        XCTAssertEqual(p720.height, 720)
+        XCTAssertFalse(p720.isNative)
+    }
+
+    func testResolutionPresetsMatchStandardNamesOn16By9Screen() {
+        let screen = CGSize(width: 3840, height: 2160)
+        let p1440 = RecordingResolution.p1440.pixelSize(screenSize: screen, scale: 1)
+        XCTAssertEqual([p1440.width, p1440.height], [2560, 1440])
+        let p1080 = RecordingResolution.p1080.pixelSize(screenSize: screen, scale: 1)
+        XCTAssertEqual([p1080.width, p1080.height], [1920, 1080])
+        let p720 = RecordingResolution.p720.pixelSize(screenSize: screen, scale: 1)
+        XCTAssertEqual([p720.width, p720.height], [1280, 720])
+    }
+
+    func testResolutionPresetNeverUpscalesAndLimitsPortraitShortSide() {
+        let small = RecordingResolution.p1440.pixelSize(screenSize: CGSize(width: 1280, height: 800), scale: 1)
+        XCTAssertEqual([small.width, small.height], [1280, 800])
+        XCTAssertTrue(small.isNative, "短边已小于档位时保持原始像素")
+
+        let exact = RecordingResolution.p720.pixelSize(screenSize: CGSize(width: 1280, height: 720), scale: 1)
+        XCTAssertEqual([exact.width, exact.height], [1280, 720])
+        XCTAssertTrue(exact.isNative)
+
+        let portrait = RecordingResolution.p720.pixelSize(screenSize: CGSize(width: 1080, height: 1920), scale: 1)
+        XCTAssertEqual([portrait.width, portrait.height], [720, 1280], "竖屏时档位限制的是短边（宽度）")
+    }
+
+    func testResolutionAlwaysProducesEvenDimensions() {
+        let odd = RecordingResolution.native.pixelSize(screenSize: CGSize(width: 1365, height: 767), scale: 1)
+        XCTAssertEqual([odd.width, odd.height], [1364, 766])
+        XCTAssertFalse(odd.isNative, "奇数边被取偶后不再是逐像素对应，流配置要缩放")
+
+        for resolution in RecordingResolution.allCases {
+            for screen in [CGSize(width: 1512, height: 982), CGSize(width: 2560, height: 1440), CGSize(width: 3440, height: 1440)] {
+                let size = resolution.pixelSize(screenSize: screen, scale: 2)
+                XCTAssertEqual(size.width % 2, 0, "\(resolution) 宽度必须是偶数")
+                XCTAssertEqual(size.height % 2, 0, "\(resolution) 高度必须是偶数")
+            }
+        }
+    }
+
+    func testRecordingDurationText() {
+        XCTAssertEqual(RecordingDuration.text(seconds: 0), "00:00")
+        XCTAssertEqual(RecordingDuration.text(seconds: 59), "00:59")
+        XCTAssertEqual(RecordingDuration.text(seconds: 60), "01:00")
+        XCTAssertEqual(RecordingDuration.text(seconds: 3599), "59:59")
+        XCTAssertEqual(RecordingDuration.text(seconds: 3600), "1:00:00")
+        XCTAssertEqual(RecordingDuration.text(seconds: 3661), "1:01:01")
+        XCTAssertEqual(RecordingDuration.text(seconds: -5), "00:00")
+    }
+
+    func testRecordingSettingsDefaultClampAndPersist() throws {
+        let suite = "com.mypaste.tests.recordingSettings"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let settings = AppSettings(defaults: defaults)
+        XCTAssertEqual(settings.recordingResolution, .native)
+        XCTAssertEqual(settings.recordDelaySeconds, 0)
+
+        settings.recordingResolution = .p1080
+        settings.recordDelaySeconds = 10
+        XCTAssertEqual(AppSettings(defaults: defaults).recordingResolution, .p1080)
+        XCTAssertEqual(AppSettings(defaults: defaults).recordDelaySeconds, 10)
+
+        settings.recordDelaySeconds = 7
+        XCTAssertEqual(settings.recordDelaySeconds, 0, "只允许 0 / 3 / 5 / 10 秒")
+
+        defaults.set("4k", forKey: "com.mypaste.recordingResolution")
+        XCTAssertEqual(settings.recordingResolution, .native, "未知档位回落到原始分辨率")
+    }
+
     // MARK: - v1.1: secure writes, save formats, tool memory
 
     func testSecureFileWriterRestrictsFileAndDirectoryPermissions() throws {

@@ -32,6 +32,8 @@ ALLOWLIST = {
     "applicationShouldTerminateAfterLastWindowClosed",
     "applicationShouldHandleReopen", "pasteboardFinishedWithDataProvider",
     "drawSelection", "finish", "body", "id", "init", "main",
+    # ScreenCaptureKit 回调：由框架调用，代码里不会按名字引用
+    "recordingOutputDidFinishRecording",
 }
 
 DECL_FUNC = re.compile(r"\b(?:public |private |internal |static |final |class |override )*func\s+(\w+)")
